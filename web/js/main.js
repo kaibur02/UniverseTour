@@ -3,6 +3,7 @@ import { Director } from './director.js';
 import { SHOTS, byId } from './shots.js';
 import { Score } from './audio/score.js';
 import { controls } from './input.js';
+import { record } from './record.js';
 
 const q = new URLSearchParams(location.search);
 const canvas = document.getElementById('view');
@@ -19,15 +20,17 @@ function fail(error) {
 try {
   const engine = new Engine(canvas, {
     res: size?.length === 2 ? size : null,
-    scale: q.has('scale') ? Number(q.get('scale')) : null,
+    scale: q.has('record') ? 1 : q.has('scale') ? Number(q.get('scale')) : null,
   });
   const still = q.has('still');
-  const score = still || q.has('mute') ? null : new Score();
+  const score = still || q.has('mute') || q.has('record') ? null : new Score();
   const director = new Director(engine, { seed: Number(q.get('seed') || 0), score });
   const start = Math.max(byId(q.get('shot') || 'dawn'), 0);
+  /* the first world needs its files before anything can be drawn */
   director.show(start, 0, Number(q.get('u') || 0));
 
-  if (still) runStill(engine, director);
+  if (q.has('record')) record(engine, director, q);
+  else if (still) runStill(engine, director);
   else {
     controls(canvas, engine, director, score);
     runLive(engine, director);
@@ -62,13 +65,17 @@ function runLive(engine, director) {
       samples.push(raw);
       if (samples.length === 90) refresh = [...samples].sort((a, b) => a - b)[22];
     }
-    const stride = Math.max(1, Math.floor(1000 / refresh / 59));
+    /* heavy worlds on fast displays give up some frames for sharpness: every n-th
+       vsync nearest above 60 fps becomes the one nearest below it (165 Hz: 55) */
+    const heavy = director.shot?.heavy;
+    const stride = Math.max(1, heavy ? Math.ceil(1000 / refresh / 62) : Math.floor(1000 / refresh / 59));
     if (++tick % stride) return;
     const interval = now - lastDraw;
     lastDraw = now;
     const dt = Math.min(interval / 1000, 0.05);
     smoothInterval = smoothInterval * 0.92 + Math.min(interval, 100) * 0.08;
-    engine.frameBudget = Math.min(refresh * stride, 16.7) * 0.82;
+    engine.frameBudget = Math.min(refresh * stride, heavy ? 18.2 : 16.7) * 0.82;
+    engine.minScale = heavy ? 0.7 : 0.45;
     try {
       director.update(dt);
       director.render();
@@ -99,6 +106,13 @@ function runStill(engine, director) {
   let n = 0;
   const loop = () => {
     try {
+      if (director.pending) {
+        director.show(...director.pending);
+        director.manual = true;
+        director.manualAge = 10;
+        director.clock = director.u * director.shot.duration;
+        return next(loop);
+      }
       director.render();
       if (++n === need) {
         window.__ready = { gpuMs: engine.gpuMs };
@@ -109,6 +123,7 @@ function runStill(engine, director) {
     }
   };
   next(loop);
+  /* only for the first shot of a still */
   window.__still = (id, u, frames = need) =>
     new Promise((resolve) => {
       director.show(byId(id), 0, u);

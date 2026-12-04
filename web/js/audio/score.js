@@ -83,7 +83,8 @@ const lerpArc = (arc, u) => {
 };
 
 export class Score {
-  constructor() {
+  /** Pass an OfflineAudioContext to compose into a file; the caller then drives tick(). */
+  constructor(offline = null) {
     this.ctx = null;
     this.mood = MOODS.dawn;
     this.u = 0;
@@ -95,7 +96,11 @@ export class Score {
     this.swells = new Set();
     this.pattern = [0, 1, 2, 1];
     this.step = 0;
-    this.start();
+    this.offline = !!offline;
+    if (offline) {
+      this.ctx = offline;
+      this.build();
+    } else this.start();
   }
 
   /** Safe to call repeatedly; browsers may hold audio until the first gesture. */
@@ -378,7 +383,7 @@ export class Score {
 
   tick() {
     const { ctx } = this;
-    if (!ctx || ctx.state !== 'running') return;
+    if (!ctx || (!this.offline && ctx.state !== 'running')) return;
     const t = ctx.currentTime;
     const m = this.mood;
     const u = this.u;

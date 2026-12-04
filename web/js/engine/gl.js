@@ -122,6 +122,7 @@ const FORMATS = {
   rgba8: ['RGBA8', 'RGBA', 'UNSIGNED_BYTE'],
   rgba16f: ['RGBA16F', 'RGBA', 'FLOAT'],
   r16f: ['R16F', 'RED', 'FLOAT'],
+  srgb8a8: ['SRGB8_ALPHA8', 'RGBA', 'UNSIGNED_BYTE'],
   rg16f: ['RG16F', 'RG', 'FLOAT'],
 };
 

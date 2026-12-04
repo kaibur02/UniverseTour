@@ -2,6 +2,7 @@
 import { createContext, Program, Target, FULLSCREEN_VS } from './gl.js';
 import { makeNoise } from './bake.js';
 import { Post } from './post.js';
+import { Assets } from './assets.js';
 import { halton } from './math.js';
 
 export class Engine {
@@ -17,6 +18,7 @@ export class Engine {
     this.quality = 1;
     this.prev = null;
     this.noise = makeNoise(this, 128);
+    this.assets = new Assets(this);
     this.post = new Post(this);
     this.scene = null;
     this.gpuMs = 0;

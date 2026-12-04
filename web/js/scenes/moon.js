@@ -1,4 +1,7 @@
-/** The frozen moon: fractured ice, polar geysers, and a giant waiting behind. */
+/**
+ * The frozen moon: Enceladus as Cassini mapped it (NASA/JPL/SSI, PIA18435), its
+ * southern geysers, and a giant waiting behind.
+ */
 import { HEAD, NOISE, GNOISE, CUBE_DIR, VIEW, SKY } from '../engine/glsl.js';
 import { bakeCube } from '../engine/bake.js';
 import { Scene } from './base.js';
@@ -7,53 +10,22 @@ import { dirFrom, scale, add, normalize, cross, glide, logMix, mix, smooth, rng 
 
 const SURF_FS = `${HEAD}${GNOISE}${CUBE_DIR}
 uniform float uSeed;
-float craters(vec3 p, float chance, out float fresh) {
-  vec3 i = floor(p), f = p - i;
-  float h = 0.0; fresh = 0.0;
-  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
-    vec3 o = vec3(x, y, z), c = i + o;
-    vec3 k = hash33(c + uSeed);
-    if (k.x > chance) continue;
-    vec3 q = hash33(c.yzx + uSeed * 1.7);
-    float r = 0.12 + 0.42 * k.y * k.y;
-    float d = length(o + q - f) / r;
-    if (d > 2.2) continue;
-    float bowl = d < 1.0 ? (d * d - 1.0) * 0.75 : 0.0;
-    float rim = 0.34 * exp(-pow((d - 1.02) * 4.2, 2.0));
-    float peak = r > 0.36 ? 0.2 * exp(-d * d * 30.0) : 0.0;
-    h += (bowl + rim + peak) * r;
-    if (k.z > 0.82) fresh = max(fresh, exp(-d * 1.4));
-  }
-  return h;
-}
+uniform sampler2D uMosaic;
 void main() {
   vec3 n = faceDir();
-  vec3 warp = vec3(gfbm(n * 2.2 + uSeed, 5), gfbm(n * 2.2 + 17.0, 5), gfbm(n * 2.2 + 43.0, 5));
-  float h = gfbm(n * 3.0 + warp, 6) * 0.018;
-  float fresh = 0.0, f1;
-  float young = smoothstep(-0.15, 0.2, gfbm(n * 1.6 + 9.0, 4));
-  h += craters(n * 3.1 + warp * 0.2, 0.35, f1) / 3.1 * 0.16; fresh = max(fresh, f1);
-  h += craters(n * 8.0 + warp * 0.3, 0.5, f1) / 8.0 * 0.2 * young; fresh = max(fresh, f1 * 0.7);
-  h += craters(n * 21.0, 0.55, f1) / 21.0 * 0.22 * young; fresh = max(fresh, f1 * 0.4);
-  h += craters(n * 55.0, 0.6, f1) / 55.0 * 0.24;
-  h += craters(n * 140.0, 0.6, f1) / 140.0 * 0.22;
-  /* double-ridged fractures, densest toward the southern vents */
-  float south = smoothstep(0.1, -0.75, n.y);
-  float stain = 0.0;
-  for (int i = 0; i < 4; i++) {
-    float fq = 1.8 + float(i) * 2.3;
-    /* long, nearly parallel troughs: stretched along one axis, bent only gently */
-    vec3 s = n * fq * vec3(0.38, 1.0, 1.9) + warp * (0.7 + 0.3 * float(i)) + float(i) * 13.7;
-    float v = abs(gnoise(s) + gnoise(s * 2.7) * 0.12);
-    float w = 0.013 + 0.007 * float(i);
-    float gate = smoothstep(-0.2, 0.15, gnoise(n * 2.0 + float(i) * 5.0)) * (0.55 + south);
-    float line = (1.0 - smoothstep(0.0, w * 2.4, v)) * saturate(gate);
-    float crest = exp(-pow((v - w) / (w * 0.55), 2.0));
-    h += (crest * 0.45 - (1.0 - smoothstep(0.0, w * 0.7, v)) * 0.75) * saturate(gate) * 0.0024 / (1.0 + 0.8 * float(i));
-    stain = max(stain, line * (1.0 - 0.18 * float(i)));
-  }
-  h += gfbm(n * 46.0 + warp * 6.0, 6) * 0.0024;
-  float albedo = gfbm(n * 4.0 + warp * 2.5, 6);
+  /* the mosaic: longitude across, north at the top */
+  vec2 uv = vec2(atan(n.x, n.z) / (2.0 * PI) + 0.5, 0.5 - asin(clamp(n.y, -1.0, 1.0)) / PI);
+  const vec3 L = vec3(0.3, 0.55, 0.15);
+  vec3 c = textureLod(uMosaic, uv, 0.0).rgb;
+  float lum = dot(c, L);
+  float mid = dot(textureLod(uMosaic, uv, 3.0).rgb, L);
+  float wide = dot(textureLod(uMosaic, uv, 6.0).rgb, L);
+  /* relief read back out of the pictures' own shading, with rubble finer than they resolve */
+  float h = (lum - mid) * 0.0021 + (mid - wide) * 0.0065 + gfbm(n * 120.0 + uSeed, 4) * 0.0005;
+  /* the blue-green of freshly opened ice along the fractures */
+  float stain = saturate((c.g - c.r - 0.012) * 7.0);
+  float albedo = (mid - 0.54) * 1.5 + (lum - mid) * 1.25;
+  float fresh = saturate((lum - 0.7) * 2.2);
   fragColor = vec4(h, stain, albedo, fresh);
 }`;
 
@@ -66,10 +38,11 @@ uniform vec4 uGiant;
 uniform sampler2D uRing;
 uniform vec3 uRingNormal;
 uniform vec3 uStain;
+uniform vec3 uShine;
 uniform float uSunVis;
 
 float heightAt(vec3 n, float lod, float foot) {
-  return textureLod(uSurf, n, lod).r + fbmLod(n * 190.0, foot * 190.0, 4, 0.55) * 0.0016;
+  return textureLod(uSurf, n, lod).r + fbmLod(n * 190.0, foot * 190.0, 4, 0.55) * 0.00095;
 }
 vec3 iceSurface(vec3 p, vec3 d, float t) {
   vec3 n = normalize(p);
@@ -83,7 +56,7 @@ vec3 iceSurface(vec3 p, vec3 d, float t) {
   float hx = heightAt(normalize(n + t1 * step_), lod, foot);
   float hy = heightAt(normalize(n + t2 * step_), lod, foot);
   vec3 grain = noise3(n * 700.0) * 0.18 * (1.0 - smoothstep(0.1, 0.5, foot * 700.0));
-  vec3 m = normalize(n - (t1 * (hx - h0) + t2 * (hy - h0)) / step_ * 1.05 + grain * 0.7);
+  vec3 m = normalize(n - (t1 * (hx - h0) + t2 * (hy - h0)) / step_ * 0.8 + grain * 0.45);
   float mu0 = dot(n, uSun);
   float shadow = 1.0;
   if (mu0 < 0.5 && mu0 > -0.12) {
@@ -100,8 +73,8 @@ vec3 iceSurface(vec3 p, vec3 d, float t) {
       s_ *= 1.42;
     }
   }
-  vec3 ice = vec3(0.78, 0.82, 0.87) * (0.82 + 0.42 * s.b);
-  ice = mix(ice, uStain, s.g * 0.5);
+  vec3 ice = vec3(0.77, 0.82, 0.88) * clamp(0.84 + 0.9 * s.b, 0.25, 1.2);
+  ice = mix(ice, ice * uStain * 1.5, s.g * 0.75);
   ice = mix(ice, vec3(0.9, 0.93, 0.96), saturate(s.a * 0.9));
   float diff = max(dot(m, uSun), 0.0);
   float ls = diff / (diff + max(dot(m, -d), 0.04));
@@ -110,9 +83,11 @@ vec3 iceSurface(vec3 p, vec3 d, float t) {
   /* the giant's own light fills the night side */
   vec3 gdir = normalize(uGiant.xyz - p);
   float gphase = saturate(0.62 - 0.55 * dot(gdir, uSun));
-  col += ice * vec3(0.52, 0.66, 0.9) * saturate(dot(m, gdir) * 0.82 + 0.18) * 0.34 * gphase;
+  col += ice * vec3(0.52, 0.66, 0.9) * saturate(dot(m, gdir) * 0.82 + 0.18) * 0.62 * gphase;
   col += ice * vec3(0.06, 0.1, 0.19) * 0.05 * saturate(0.5 + 0.5 * dot(m, -uSun));
   col += ice * vec3(0.05, 0.08, 0.14) * 0.011;
+  /* the same giant's wider glow wraps round to the side we see */
+  col += ice * vec3(0.45, 0.55, 0.78) * pow(saturate(dot(m, uShine) * 0.7 + 0.3), 2.0) * 0.075;
   return col;
 }
 
@@ -125,18 +100,25 @@ float jets(vec3 p) {
     vec3 base = normalize(vec3(along_, -1.0, along_ * 0.42 + (h.y - 0.5) * 0.12));
     vec3 g = hash33(vec3(fk, 29.0, 4.0));
     float vigour = 0.18 + 1.9 * g.x * g.x;
-    vec3 axis = normalize(base + (h - 0.5) * vec3(0.34, 0.1, 0.34));
+    /* fanning out from the pole, each from its own crack */
+    vec3 axis = normalize(base + vec3(along_ * 0.9, 0.0, along_ * 0.3) + (h - 0.5) * vec3(0.42, 0.1, 0.4));
     vec3 r = p - base;
     float along = dot(r, axis);
     if (along < -0.02) continue;
-    vec3 side = r - axis * along;
-    float width = 0.0028 + max(along, 0.0) * (0.08 + 0.34 * g.y);
+    /* each leaves its vent on its own line, then bows over as it thins */
+    vec3 bow = (hash33(vec3(fk, 41.0, 8.0)) - 0.5) * vec3(0.34, 0.1, 0.34);
+    vec3 side = r - axis * along - bow * along * along;
+    side += noise3(p * 7.0 + fk * 5.0).xyz * max(along, 0.0) * 0.012;
+    float width = 0.0022 + max(along, 0.0) * (0.045 + 0.2 * g.y) + along * along * 0.55;
     float q = dot(side, side) / (width * width);
     if (q > 38.0) continue;
-    float pulse = 0.65 + 0.35 * noise(vec3(along * 26.0 - uTime * 0.55, fk * 7.0, 1.0));
-    float fil = saturate(0.6 + 1.5 * noise((p - axis * uTime * 0.012) * vec3(75.0, 20.0, 75.0) + fk));
+    /* the vent coughs: knots of denser grains riding up one behind another */
+    float pulse = max(0.82 + 0.75 * noise(vec3(along * 21.0 - uTime * 0.55, fk * 7.0, 1.0)) + 0.4 * noise((p - axis * uTime * 0.03) * 120.0 + fk), 0.1);
+    /* streaks drawn out along the line of flight */
+    vec3 lane = side / width;
+    float fil = saturate(0.78 + 0.8 * noise(lane * 2.3 + vec3(0.0, along * 6.0 - uTime * 0.12, fk * 3.0)) + 0.3 * noise(lane * 5.0 + vec3(along * 17.0 - uTime * 0.3, 0.0, fk)));
     float fall = exp(-along * (2.6 + h.z * 3.0 + 4.0 * (1.0 - g.x))) + 4.8 * exp(-max(along, 0.0) * 75.0);
-    sum += exp(-dot(r, r) / 0.000045) * vigour * 2.4;
+    sum += (exp(-dot(r, r) / 0.000018) * 6.0 + exp(-dot(r, r) / 0.00016) * 0.8) * vigour;
     sum += exp(-q) * fall / (width * 24.0 + 0.12) * pulse * mix(1.0, fil, smoothstep(0.0, 0.05, along)) * vigour * 0.72;
     /* the broad faint fan each jet feeds */
     sum += exp(-q * 0.17) * exp(-along * 7.0) * 0.032 / (width * 14.0 + 0.3) * vigour;
@@ -162,15 +144,15 @@ void main() {
     vec3 tilted = normalize(vec3(p.x * 0.97 + p.y * 0.22, p.y * 0.97 - p.x * 0.22, p.z));
     vec3 albedo = gasAlbedo(tilted, uPix * gh.x * uGiant.w * 0.0 + uPix * gh.x / max(mu, 0.2), relief);
     float day = smoothstep(-0.08, 0.3, mu0) * max(mu0 + 0.06, 0.0);
-    col = albedo * uSunColor * day * (0.4 + 0.6 * pow(mu, 0.4)) * 0.95;
-    col += albedo * 0.0011;
-    float rim = pow(1.0 - mu, 4.0) * smoothstep(-0.3, 0.35, mu0);
+    col = albedo * uSunColor * day * (0.4 + 0.6 * pow(mu, 0.4)) * 1.3;
+    col += albedo * vec3(0.9, 0.8, 0.6) * (0.0105 + 0.015 * saturate(dot(p, uSun) * 0.5 + 0.5)) * (0.55 + 0.45 * mu);
+    float rim = pow(1.0 - mu, 4.0) * smoothstep(-0.02, 0.5, mu0);
     col += vec3(0.55, 0.62, 0.8) * rim * (0.35 + 2.4 * pow(saturate(dot(d, uSun)), 6.0)) * 0.55;
   } else {
     float miss = length(go - d * dot(go, d)) - 1.0;
     if (miss < 0.05 && dot(go, d) < 0.0) {
       vec3 closest = normalize(go - d * dot(go, d));
-      float lit = smoothstep(-0.3, 0.35, dot(closest, uSun));
+      float lit = smoothstep(-0.02, 0.5, dot(closest, uSun));
       col += vec3(0.5, 0.6, 0.85) * exp(-miss / 0.0075) * lit * (0.12 + 1.2 * pow(saturate(dot(d, uSun)), 8.0));
     }
   }
@@ -184,10 +166,10 @@ void main() {
       if (x > 0.0 && x < 1.0) {
         float foot = uPix * t / max(abs(den), 0.08);
         vec4 k = textureLod(uRing, vec2(x, 0.5), max(log2(foot * 3200.0), 0.0));
-        float alpha = 1.0 - exp(-k.a / max(abs(den), 0.03));
+        float alpha = 1.0 - exp(-k.a * 2.0 / max(abs(den), 0.03));
         float b = dot(p, uSun);
-        float shade = b < 0.0 ? smoothstep(0.98, 1.02, length(p - uSun * b)) : 1.0;
-        float glow = 0.2 + 2.2 * pow(saturate(dot(d, uSun)), 5.0) * exp(-k.a);
+        float shade = b < 0.0 ? mix(0.13, 1.0, smoothstep(0.96, 1.045, length(p - uSun * b))) : 1.0;
+        float glow = 0.31 + 2.2 * pow(saturate(dot(d, uSun)), 5.0) * exp(-k.a);
         col = mix(col, k.rgb * uSunColor * shade * glow * 0.8, alpha);
       }
     }
@@ -217,7 +199,7 @@ void main() {
       }
       float c = dot(d, uSun);
       float phase = 0.08 + hg(c, 0.78) * 1.1 + hg(c, 0.3) * 0.5;
-      col += vec3(0.78, 0.87, 1.0) * uSunColor * sum * phase * 32.0;
+      col += vec3(0.78, 0.87, 1.0) * uSunColor * sum * phase * 94.0;
       col += vec3(0.5, 0.42, 0.34) * glowSum * 0.012;
       if (sum > 0.02) depth = min(depth, a + (b - a) * 0.5);
     }
@@ -235,17 +217,20 @@ export class Moon extends Scene {
     const r = rng(seed + 211);
     this.mirror = seed === 0 ? 1 : r() < 0.5 ? -1 : 1;
     this.palette = ['saturn', 'dusk', 'tempest', 'glacier'][seed % 4];
-    this.stain = [[0.45, 0.4, 0.36], [0.5, 0.31, 0.2], [0.3, 0.42, 0.5], [0.52, 0.44, 0.32]][seed % 4];
+    this.stain = [[0.42, 0.68, 0.74], [0.72, 0.5, 0.36], [0.4, 0.6, 0.78], [0.7, 0.62, 0.45]][seed % 4];
   }
 
   *bake() {
     const e = this.e;
     this.surfSize = 2048;
-    this.surf = this.own(yield* bakeCube(e, this.surfProgram, this.surfSize, { uSeed: this.seed + 7 }, { tile: 128 }));
+    const mosaic = yield* e.assets.upload('enceladus.jpg', { srgb: false, wrap: 'repeat' });
+    yield;
+    this.surf = this.own(yield* bakeCube(e, this.surfProgram, this.surfSize, { uSeed: this.seed + 7, uMosaic: mosaic }, { tile: 256 }));
+    e.gl.deleteTexture(mosaic.tex);
     this.flowSize = 1024;
     this.flow = this.own(yield* bakeFlow(e, this.palette, this.seed + 3, this.flowSize));
-    this.bands = this.own(bandTexture(e.gl, this.palette, this.seed + 3));
-    this.ring = this.own(ringTexture(e.gl, ringProfile(this.seed + 9)));
+    this.bands = this.own(bandTexture(e.gl, this.palette, this.seed + 3, e.assets.pixels('saturn_bands.png')));
+    this.ring = this.own(ringTexture(e.gl, ringProfile(this.seed + 9, 'saturn', e.assets.pixels('ring_profile.png'))));
     this.skyTex = yield* this.sky({ pole: normalize([-0.4, 0.78, 0.48]), core: normalize([0.55, -0.1, -0.83]), seed: 41 + this.seed });
   }
 
@@ -265,7 +250,7 @@ export class Moon extends Scene {
       up,
       roll: m * mix(0.07, -0.02, g),
       fov: mix(40, 36, g),
-      sun: dirFrom(180 + m * mix(58, 43, g), mix(-9, -1, g)),
+      sun: dirFrom(180 + m * mix(80, 93, g), mix(-9, -2, g)),
       exposure: 1.05,
       bloom: 0.085,
       saturation: 0.95,
@@ -276,7 +261,7 @@ export class Moon extends Scene {
   uniforms(f) {
     const v = f.shot.view;
     const m = this.mirror;
-    const giant = scale(dirFrom(180 - m * 24, 7), 52);
+    const giant = scale(dirFrom(180 + m * 34, -5), 52);
     return {
       uSun: v.sun,
       uSunColor: [1.0, 0.95, 0.89],
@@ -286,6 +271,7 @@ export class Moon extends Scene {
       uSurf: this.surf,
       uSurfSize: this.surfSize,
       uStain: this.stain,
+      uShine: normalize([-m * 0.75, 0.25, 0.62]),
       uFlow: this.flow,
       uBands: this.bands,
       uFlowSize: this.flowSize,

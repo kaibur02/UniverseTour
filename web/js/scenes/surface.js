@@ -29,7 +29,12 @@ float mountains(vec2 p) {
   }
   return s;
 }
-float terrace(float h, float st) { float q = h / st; float f = fract(q); return (floor(q) + smoothstep(0.55, 0.95, f)) * st; }
+float terrace(float h, float st) {
+  /* beds of unequal thickness */
+  float bend = st * (0.23 * sin(h / st * 2.1) + 0.14 * sin(h / st * 4.7 + 2.0));
+  float q = (h + bend) / st; float f = fract(q);
+  return (floor(q) + smoothstep(0.55, 0.95, f)) * st - bend;
+}
 float pathX(float z) { return 1.7 * sin(z * 0.21) + 0.75 * sin(z * 0.53 + 1.0); }
 void main() {
   vec2 p = (gl_FragCoord.xy / uSize2 - 0.5) * ${SIZE.toFixed(1)};
@@ -114,7 +119,7 @@ float heightAt(vec2 p, float foot) {
 /* hollows where blown sand has settled and buried the broken rock */
 float sheltered(vec2 p) { return smoothstep(0.04, 0.34, noise(vec3(p * 0.85, 71.0)) + noise(vec3(p * 2.1, 13.0)) * 0.35); }
 vec2 bedding(vec3 p) {
-  float layer = p.y * 14.0 + noise(vec3(p.xz * 1.3, 3.0)) * 0.9;
+  float layer = p.y * 14.0 + noise(vec3(p.xz * 1.3, 3.0)) * 0.9 + noise(vec3(p.y * 4.3, 8.0, 1.0)) * 2.6;
   float bed = floor(layer), f = layer - bed;
   float hold = smoothstep(0.0, 0.16, f) * (1.0 - smoothstep(0.84, 1.0, f));
   vec2 shift = noise3(vec3(p.xz * 2.7, bed * 5.3)).xy;
@@ -128,7 +133,7 @@ float above(vec3 p, float foot) {
   float base = p.y - mapAt(p.xz, max(log2(foot * 4096.0 / SIZE), 0.0)).r;
   if (base > 0.3) return base - 0.12;
   float h = p.y - heightAt(p.xz, foot);
-  float near = 1.0 - smoothstep(0.018, 0.045, foot);
+  float near = 1.0 - smoothstep(0.008, 0.026, foot);
   if (near <= 0.0) return h;
   return p.y - heightAt(p.xz + bedding(p) * near, foot);
 }
@@ -232,7 +237,7 @@ float march(vec3 o, vec3 d) {
   float t = 0.02;
   if (o.y > TOPH) { if (d.y >= 0.0) return -1.0; t = (TOPH - o.y) / d.y; }
   float prevT = t, prevH = 1.0;
-  int steps = int(170.0 + 90.0 * uQuality);
+  int steps = int(210.0 + 150.0 * uQuality);
   for (int i = 0; i < steps; i++) {
     vec3 p = o + d * t;
     float foot = uPix * t;
@@ -244,7 +249,7 @@ float march(vec3 o, vec3 d) {
     if (p.y > TOPH && d.y > 0.0) return -1.0;
     prevT = t; prevH = h;
     /* strides lengthen with distance, where the beds are too small to overhang visibly */
-    t += max(h * (0.27 + 0.16 * smoothstep(2.0, 14.0, t)), foot * 1.15 + 0.0016);
+    t += max(h * mix(0.27, 0.17, smoothstep(5.0, 16.0, t) * smoothstep(-0.02, 0.03, d.y)), foot * 1.0 + 0.0016);
     if (t > 46.0) return -1.0;
   }
   return t;
@@ -252,7 +257,9 @@ float march(vec3 o, vec3 d) {
 vec3 sky(vec3 d) {
   vec3 col = skyBase(d, 1.0);
   float thin = smoothstep(0.0, 0.45, d.y);
-  col += (skyColor(d) * (0.2 + 0.8 * thin)) * smoothstep(-0.01, 0.08, d.y);
+  /* a lit atmosphere drowns the stars near the ground */
+  float nearSun = max(exp(-acos(clamp(dot(d, uSun), -1.0, 1.0)) / 0.3), exp(-acos(clamp(dot(d, uSun2), -1.0, 1.0)) / 0.24));
+  col += skyColor(d) * thin * thin * 0.7 * (1.0 - 0.93 * nearSun);
   /* the neighbouring world, vast and pale through the haze */
   vec3 c = uOrb.xyz;
   vec3 x = normalize(cross(c, vec3(0.0, 1.0, 0.0))), y = cross(x, c);
@@ -264,12 +271,15 @@ vec3 sky(vec3 d) {
     float w = fbm(m * 3.0, 5);
     float band = fbm(vec3(m.y * 9.0 + w * 1.6, w, 2.0), 5);
     vec3 albedo = uOrbTint * (0.75 + band * 1.3 + fbm(m * 17.0 + w * 3.0, 4) * 0.45);
-    vec3 toLight = normalize(uSun + x * 0.9 + c * 0.35);
+    /* lit by the suns that stand low beyond it, so it shows a crescent turned their way */
+    vec3 toLight = normalize(uSun - c * dot(uSun, c) * 0.55 + c * 0.16);
     float lit = smoothstep(-0.06, 0.3, dot(n, toLight)) * max(dot(n, toLight) + 0.06, 0.0);
     float edge = 1.0 - smoothstep(1.0 - uPix / uOrb.w * 2.0, 1.0, sqrt(r2));
-    vec3 body = albedo * uSunA * lit * 0.46 * (0.5 + 0.5 * sqrt(1.0 - r2));
+    vec3 body = albedo * uSunA * lit * 0.78 * (0.5 + 0.5 * sqrt(1.0 - r2));
     body += uZenith * 0.25 * pow(r2, 4.0);
-    float veil = 0.18 + 0.72 * thin * thin;
+    float veil = 0.42 + 0.55 * thin;
+    /* the thin bright rim of its own air */
+    body += uSunA * pow(saturate(r2), 18.0) * smoothstep(-0.15, 0.5, dot(n, toLight)) * 0.13;
     col = mix(col, skyBase(d, 1.0) + body * veil, edge);
   }
   /* high ice streaks catching the first light */
@@ -277,14 +287,19 @@ vec3 sky(vec3 d) {
     vec2 uv = d.xz / (d.y + 0.07);
     float warp = fbm(vec3(uv * 0.35, 3.0), 4);
     float cl = fbm(vec3(uv.x * 0.28 + warp * 1.4, uv.y * 1.9 + warp * 2.5, 9.0), 6);
-    cl = smoothstep(0.08, 0.5, cl + warp * 0.3) * smoothstep(0.012, 0.09, d.y) * (1.0 - smoothstep(0.28, 0.55, d.y));
+    float tear = fbm(vec3(uv * 2.3 + warp * 3.0, 4.0), 5);
+    cl = smoothstep(0.08, 0.62, cl + warp * 0.3 + tear * 0.42) * smoothstep(0.035, 0.15, d.y) * (1.0 - smoothstep(0.28, 0.55, d.y));
     vec3 lit = uSunA * (0.04 + 0.55 * pow(saturate(dot(d, uSun)), 5.0)) + uSunB * 0.025;
-    col = mix(col, lit, cl * 0.55);
+    col = mix(col, lit, cl * 0.42);
   }
   float angA = atan(length(cross(d, uSun)), dot(d, uSun));
   float angB = atan(length(cross(d, uSun2)), dot(d, uSun2));
-  col += uSunA * ((1.0 - smoothstep(0.0125 - uPix, 0.0125 + uPix, angA)) * 46.0 * (0.7 + 0.3 * sqrt(saturate(1.0 - angA * angA / 0.000156))) + 0.45 * exp(-angA / 0.02));
-  col += uSunB * ((1.0 - smoothstep(0.0042 - uPix, 0.0042 + uPix, angB)) * 150.0 + 0.5 * exp(-angB / 0.009));
+  /* low suns: darker at the rim, reddened toward their lower edge, wrapped in haze */
+  float low = saturate(0.5 + (dot(d, vec3(0.0, 1.0, 0.0)) - uSun.y) / 0.022);
+  float limbA = pow(saturate(1.0 - angA * angA / 0.000156), 0.32);
+  col += uSunA * mix(vec3(1.0, 0.72, 0.5), vec3(1.0), low) * (1.0 - smoothstep(0.0125 - uPix * 1.6, 0.0125 + uPix * 1.6, angA)) * 30.0 * (0.35 + 0.65 * limbA);
+  col += uSunA * (0.7 * exp(-angA / 0.019) + 0.1 * exp(-angA / 0.075));
+  col += uSunB * ((1.0 - smoothstep(0.0042 - uPix * 1.4, 0.0042 + uPix * 1.4, angB)) * 90.0 + 0.8 * exp(-angB / 0.009) + 0.05 * exp(-angB / 0.05));
   return col;
 }
 void main() {

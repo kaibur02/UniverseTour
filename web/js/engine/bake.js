@@ -1,5 +1,5 @@
 /** GPU generation of textures, as generators so work spreads over frames. */
-import { HEAD, GNOISE, CUBE_DIR } from './glsl.js';
+import { HEAD, CUBE_DIR } from './glsl.js';
 import { texture, mipmap, drawFullscreen } from './gl.js';
 
 export function* bakeCube(engine, program, size, uniforms = {}, { tile = 512, format = 'rgba16f' } = {}) {
@@ -116,46 +116,40 @@ export function makeNoise(engine, n) {
   return t;
 }
 
-/** The galactic background: faint star clouds and dust. rgb light, a = star density. */
-const SKY_FS = `${HEAD}${GNOISE}${CUBE_DIR}
+/**
+ * The sky behind every world is the real one: NASA's Deep Star Maps 2020, turned
+ * so that its galactic plane and centre fall where each shot is composed for them.
+ * rgb light, a = how crowded the sharp foreground stars should be there.
+ */
+const SKY_FS = `${HEAD}${CUBE_DIR}
+uniform sampler2D uMap;
 uniform vec3 uPole;
 uniform vec3 uCore;
 uniform vec3 uTint;
-uniform float uSeed;
+const vec3 MP = vec3(-0.8663, 0.4367, 0.2426);
+const vec3 MC = vec3(0.0031, -0.4809, 0.8768);
+vec3 read(vec3 d) {
+  vec3 p = normalize(uPole), c = normalize(uCore - p * dot(uCore, p)), s = cross(p, c);
+  vec3 m = MP * dot(d, p) + MC * dot(d, c) + cross(MP, MC) * dot(d, s);
+  vec2 uv = vec2(atan(m.z, m.x) / TAU + 0.5, acos(clamp(m.y, -1.0, 1.0)) / PI);
+  return textureLod(uMap, uv, 0.35).rgb;
+}
 void main() {
   vec3 d = faceDir();
-  vec3 s = d + uSeed * 7.31;
-  vec3 warp = vec3(gfbm(s * 2.3, 4), gfbm(s * 2.3 + 19.0, 4), gfbm(s * 2.3 + 47.0, 4));
-  float lat = dot(d, uPole) + warp.x * 0.07;
-  float toCore = max(dot(d, uCore), 0.0);
-  float band = exp(-lat * lat / (0.012 + 0.03 * toCore * toCore));
-  float wide = exp(-lat * lat / 0.13);
-  float clumps = saturate(0.55 + 1.5 * gfbm(s * 9.0 + warp * 1.1, 7));
-  float grain = saturate(0.5 + 1.5 * gfbm(s * 44.0 + warp * 1.5, 6));
-  float bulge = pow(toCore, 14.0) * exp(-lat * lat / 0.035);
-
-  float lat2 = dot(d, uPole) + warp.y * 0.12;
-  float lane = exp(-lat2 * lat2 / 0.0045);
-  float fil = 1.0 - abs(gfbm(s * 8.0 + warp * 2.0, 7)) * 2.8;
-  float dust = lane * smoothstep(0.35, 0.95, fil) * (0.5 + gfbm(s * 3.0 + 5.0, 4) * 1.6);
-  float fine = smoothstep(0.04, 0.42, gfbm(s * 27.0 + warp * 2.6, 6)) * band;
-  dust = saturate(dust * 1.25 + fine * 0.55);
-
-  vec3 col = uTint * band * (0.15 + 1.2 * clumps * clumps) * (0.45 + 0.9 * grain * grain) * 0.034;
-  col += vec3(1.0, 0.76, 0.5) * bulge * (0.5 + grain) * 0.11;
-  col += uTint * wide * 0.0022;
-  col *= exp(-dust * vec3(2.4, 2.9, 3.5));
-
-  float emis = smoothstep(0.18, 0.55, gfbm(s * 4.2 + warp * 2.0 + 63.0, 6)) * band;
-  col += vec3(0.55, 0.14, 0.2) * emis * emis * 0.05 * (0.3 + grain);
-  float far = smoothstep(0.1, 0.75, gfbm(s * 1.7 + warp + 91.0, 5));
-  col += vec3(0.07, 0.1, 0.2) * far * far * 0.006;
-
-  float density = saturate((band * (0.35 + clumps) + wide * 0.18) * exp(-dust * 2.4) + 0.1);
+  vec3 v = read(d);
+  /* the picture is stored with a 2.4 curve; the hardware has already undone 2.2 */
+  v = pow(v, vec3(1.09));
+  float broad = dot(read(normalize(d + vec3(0.02, 0.0, 0.0))) + read(normalize(d - vec3(0.02, 0.0, 0.0)))
+    + read(normalize(d + vec3(0.0, 0.02, 0.0))) + read(normalize(d - vec3(0.0, 0.02, 0.0))), vec3(0.0833));
+  /* lift the faint sky off black without flattening the star clouds */
+  vec3 col = max(v - 0.0045, 0.0) * 0.62 * mix(vec3(1.0), uTint * 1.3, 0.35);
+  float density = saturate(0.08 + broad * 9.0);
   fragColor = vec4(col, density);
 }`;
 
-export function* bakeSky(engine, { pole, core, tint = [0.62, 0.68, 0.86], seed = 1, size }) {
+export function* bakeSky(engine, { pole, core, tint = [0.74, 0.78, 0.9], size }) {
   const program = engine.program('sky', SKY_FS);
-  return yield* bakeCube(engine, program, size, { uPole: pole, uCore: core, uTint: tint, uSeed: seed }, { tile: 512 });
+  const map = engine.assets.keep('sky.jpg', { wrap: 'repeat' });
+  yield;
+  return yield* bakeCube(engine, program, size, { uMap: map, uPole: pole, uCore: core, uTint: tint }, { tile: 512 });
 }

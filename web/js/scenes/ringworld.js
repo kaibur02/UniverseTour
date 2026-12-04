@@ -15,6 +15,11 @@ uniform float uOblate;
 uniform vec3 uExt;
 uniform vec3 uHaze;
 uniform float uSunI;
+/* extra ringshine for shots that spend their time on the night side */
+uniform float uNight;
+/* lift for ring ice standing in the planet's shadow, and extra softness at its edge */
+uniform float uShadeLift;
+uniform float uPenumbra;
 const float RIN = ${RING_IN.toFixed(3)};
 const float ROUT = ${RING_OUT.toFixed(3)};
 
@@ -29,7 +34,7 @@ float planetShadow(vec3 p) {
   float b = dot(o, s);
   if (b > 0.0) return 1.0;
   float d = length(o - s * b);
-  float soft = 0.006 - b * 0.011;
+  float soft = 0.0022 - b * (0.0035 + uPenumbra);
   return smoothstep(1.0 - soft, 1.0 + soft * 2.2, d);
 }
 float ringShadow(vec3 p, out float lit) {
@@ -46,7 +51,7 @@ vec4 shadeRing(vec3 q, vec3 d, float t) {
   vec2 rd = q.xz / max(r, 1e-4);
   vec2 vd = normalize(d.xz + 1e-6);
   float along = abs(dot(rd, vd));
-  float foot = uPix * t * mix(1.0, 1.0 / max(abs(d.y), 0.05), along * along) * 0.8;
+  float foot = uPix * t * mix(1.0, 1.0 / max(abs(d.y), 0.05), along * along) * 0.46;
   vec4 k = ringAt(r, foot);
   if (k.a <= 0.0) return vec4(0.0);
   float ang = atan(q.z, q.x);
@@ -56,12 +61,14 @@ vec4 shadeRing(vec3 q, vec3 d, float t) {
   k.a *= max(1.0 + 0.28 * clump, 0.0);
   float muV = max(abs(d.y), 0.02);
   float muS = max(abs(uSun.y), 0.035);
-  float alpha = 1.0 - exp(-k.a * 1.35 / muV);
+  float alpha = 1.0 - exp(-k.a * 1.8 / muV);
   float c = dot(d, uSun);
   float R;
   if (uSun.y * d.y < 0.0) R = muS / (muS + muV) * (1.0 - exp(-k.a * (1.0 / muV + 1.0 / muS)));
   else if (abs(muS - muV) < 0.002) R = k.a / muV * exp(-k.a / muV);
   else R = max(muS / (muS - muV) * (exp(-k.a / muS) - exp(-k.a / muV)), 0.0);
+  /* seen from the unlit side even the dense ring glows dimly: light that has bounced many times */
+  if (uSun.y * d.y >= 0.0) R += 0.045 * (1.0 - exp(-k.a * 2.5)) * exp(-k.a * 0.55);
   float dusty = exp(-k.a * 1.2);
   float back = hg(c, -0.28) * 4.0 * PI;
   float fwd = hg(c, 0.72) * 4.0 * PI;
@@ -69,6 +76,8 @@ vec4 shadeRing(vec3 q, vec3 d, float t) {
   float shadow = planetShadow(q);
   vec3 col = k.rgb * R * phase * shadow * uSunI * 0.23 * uSunColor;
   col += k.rgb * alpha * uSunI * uSunColor * muS * 0.012 * shadow;
+  /* inside the planet's shadow the ice still catches the glow of the rest of the system */
+  col += k.rgb * vec3(0.84, 0.82, 0.84) * alpha * uSunI * (0.0009 + 0.0075 * exp(-k.a * 1.3)) * (1.0 + uShadeLift) * (1.0 - shadow);
   /* light bounced off the planet's day side */
   float day = saturate(0.5 + 0.5 * dot(normalize(q), uSun));
   col += k.rgb * vec3(1.0, 0.88, 0.7) * alpha * uSunI * (0.0006 + 0.010 * day * day) / (r * r);
@@ -95,6 +104,7 @@ vec3 planetSurface(vec3 p, vec3 d, float t) {
   float nightside = smoothstep(0.35, -0.3, mu0);
   col += albedo * vec3(0.9, 0.82, 0.68) * uSunI * 0.0105 * face * nightside * (1.0 - 0.62 * abs(sn.y));
   col += albedo * vec3(0.72, 0.78, 0.95) * uSunI * 0.022 * pow(1.0 - mu, 3.0) * nightside * smoothstep(0.2, -0.9, sn.y);
+  col += albedo * vec3(0.9, 0.8, 0.62) * uSunI * uNight * nightside * (0.35 + face) * (1.0 - 0.45 * abs(sn.y)) * mix(0.55, 1.0, pow(mu, 0.5));
   col += albedo * vec3(0.05, 0.075, 0.13) * 0.012;
   return col;
 }
@@ -126,10 +136,14 @@ void atmosphere(vec3 o, vec3 d, float hitT, out vec3 light, out vec3 trans) {
     float dens = exp(-h / 0.0062) + 0.07 * exp(-h / 0.019);
     float mus = dot(q / r, s2);
     float hor = -sqrt(max(1.0 - 1.0 / (r * r), 0.0));
-    float vis = smoothstep(hor - 0.012, hor + 0.035, mus);
+    /* bent and scattered light reaches a little below the geometric horizon, so
+       the bright rim sits on the limb and not detached above it */
+    float vis = smoothstep(hor - 0.05, hor + 0.03, mus);
+    /* away from the sun the unlit limb stays dark; only backlight rings it with fire */
+    vis *= mix(smoothstep(-0.04, 0.28, mus), 1.0, pow(saturate(dot(d, uSun)), 6.0));
     float air = dens / (max(mus - hor, 0.0) + 0.11);
     vec3 sunT = exp(-uExt * air * 0.034);
-    float rl; float rs = ringShadow(q, rl);
+    float rl; float rs = mix(ringShadow(q, rl), 1.0, 0.55);
     depth += dens * ds * 0.5;
     sum += dens * ds * vis * rs * sunT * exp(-uExt * depth);
     depth += dens * ds * 0.5;

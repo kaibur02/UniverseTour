@@ -27,9 +27,12 @@ function* butte(seed, cx, cz, radius, base, top) {
   const columns = [];
   for (let a = r() * 0.4; a < Math.PI * 2; a += (0.22 + r() * r() * 0.75) * jointing) columns.push({ a, inset: r() * r() * 0.24, drop: r() < 0.4 ? r() * 0.2 : r() * 0.03 });
   const beds = [];
-  for (let v = 0.2; v < 1; v += (0.012 + r() * r() * 0.085) * bedding) {
+  for (let v = 0.2; v < 1; ) {
     const soft = r() < 0.34;
-    beds.push({ v, out: soft ? -0.075 - r() * 0.07 : (r() - 0.35) * 0.075 });
+    /* now and then one great massive bed among the thin ones */
+    const massive = r() < 0.13;
+    beds.push({ v, out: massive ? 0.015 + r() * 0.03 : soft ? -0.075 - r() * 0.085 : (r() - 0.35) * 0.085 });
+    v += massive ? 0.12 + r() * 0.13 : (0.008 + r() * r() * 0.1) * bedding;
   }
   const squash = 0.72 + r() * 0.4;
   const turn = r() * 6.28;
@@ -64,17 +67,21 @@ function* butte(seed, cx, cz, radius, base, top) {
     const gapB = Math.abs(((next.a - wrap + Math.PI * 2) % (Math.PI * 2)));
     const joint = Math.min(gapA, gapB);
     const wall = smooth(0.2, 0.42, h);
-    const hv = h + fbm(c * 3.1, s * 3.1, h * 4, 3) * 0.022;
+    const hv = h + fbm(c * 3.1, s * 3.1, h * 4, 3) * 0.022 + fbm(c * 0.9 + 33, s * 0.9, h * 1.3, 2) * 0.085;
     let b = 0;
     while (b < beds.length - 1 && beds[b + 1].v <= hv) b++;
     const bed = beds[b];
     const into = beds[b + 1] ? (hv - bed.v) / (beds[b + 1].v - bed.v) : 0.5;
-    const ledge = bed.out * smooth(0, 0.14, into) * (1 - 0.55 * smooth(0.86, 1, into)) - 0.035 * (1 - smooth(0, 0.12, into));
+    /* no ledge runs all the way round: some stretches have broken away and some are buried */
+    const whole = smooth(-0.14, 0.1, fbm(c * 2.2 + b * 1.7, s * 2.2, b * 0.61, 3));
+    const ledge = (bed.out * smooth(0, 0.14, into) * (1 - 0.55 * smooth(0.86, 1, into)) - 0.035 * (1 - smooth(0, 0.12, into))) * (0.2 + 0.95 * whole);
     let rr = 1 + fbm(c * 1.4 + 11, s * 1.4, h * 0.7, 4) * 0.62;
     rr *= mix(1.0, taper, smooth(0.25, 0.95, h));
     const off = Math.abs(Math.atan2(Math.sin(wrap - cleft.a), Math.cos(wrap - cleft.a)));
     rr *= 1 - cleft.depth * Math.exp(-((off / 0.28) ** 2)) * smooth(cleft.from - 0.15, cleft.from + 0.3, h);
     rr += wall * (ledge - col.inset * smooth(0.3, 0.8, h + col.inset) - 0.085 * Math.exp(-((joint / 0.035) ** 2)));
+    /* hollows where whole slabs have dropped from the face */
+    rr -= smooth(0.12, 0.3, fbm(c * 1.7 + 71, s * 1.7, h * 2.4, 3)) * 0.2 * wall;
     /* gullies worn into the lower cliff, and the apron of rubble they feed */
     const flute = 1 - Math.abs(fbm(c * 7.5, s * 7.5, h * 1.2 + 20, 3)) * 3;
     rr -= Math.max(flute, 0) ** 2 * 0.045 * (1 - smooth(0.35, 0.75, h));

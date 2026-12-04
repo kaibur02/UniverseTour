@@ -7,6 +7,7 @@ import { dirFrom, scale, add, normalize, cross, glide, logMix, mix, smooth, rng 
 
 const FS = `${HEAD}${NOISE}${VIEW}${SKY}${GAS_GLSL}${RINGWORLD_GLSL}
 uniform vec4 uMoon;
+uniform float uDazzle;
 vec3 moonSurface(vec3 p, vec3 d) {
   vec3 n = normalize(p - uMoon.xyz);
   float craters = worley(n * 5.0 + 3.0) * 0.7 + worley(n * 14.0) * 0.45;
@@ -52,6 +53,10 @@ void main() {
   if (!(mh.x > 0.0 && depth == mh.x && mh.x < -dot(o, d))) {
     vec3 light, trans;
     atmosphere(o, d, planet ? tp : -1.0, light, trans);
+    /* the limb burns brightest where the sun stands behind it and fades round the globe */
+    light *= mix(1.0, 0.3 + 1.7 * exp(-ang / 0.13), uDazzle);
+    /* ring ice in front of the limb takes its share of that light away */
+    if (!behind) light *= 1.0 - ring.a;
     col = col * trans + light;
   }
   if (!behind) col = ring.rgb + col * (1.0 - ring.a);
@@ -68,6 +73,13 @@ void main() {
   }
   /* glare belongs to the eye, so it sits over everything */
   float glare = 0.8 * exp(-ang / 0.0055) + 0.065 * exp(-ang / 0.028) + 0.005 * exp(-ang / 0.13) + 0.0005 * exp(-ang / 0.6);
+  /* once bare sun reaches the lens it blazes: a broad veil and the aperture's six rays */
+  if (uDazzle > 0.0) {
+    vec3 sx = normalize(cross(uSun, vec3(0.0, 1.0, 0.0))), sy = cross(sx, uSun);
+    float phi = atan(dot(d, sy), dot(d, sx));
+    float ray = (pow(abs(cos(phi * 3.0 + 0.42)), 380.0) + 0.45 * pow(abs(cos(phi * 3.0 + 1.99)), 900.0)) * saturate(0.55 + 1.3 * noise(vec3(phi * 5.0, ang * 7.0, 4.0)));
+    glare += uDazzle * (1.6 * exp(-ang / 0.0085) + 0.05 * exp(-ang / 0.05) + 0.0042 * exp(-ang / 0.24) + ray * (0.032 * exp(-ang / 0.036) + 0.0018 * exp(-ang / 0.11))) + uDazzle * 0.0009 * exp(-ang / 0.5);
+  }
   col += uSunColor * uSunI * glare * uSunVis;
   fragColor = vec4(col, depth);
 }`;
@@ -90,8 +102,8 @@ export class Ringed extends Scene {
     const e = this.e;
     this.flowSize = 1536;
     this.flow = this.own(yield* bakeFlow(e, this.palette, this.seed, this.flowSize));
-    this.bands = this.own(bandTexture(e.gl, this.palette, this.seed));
-    this.profile = ringProfile(this.seed + 2, this.ringTint);
+    this.bands = this.own(bandTexture(e.gl, this.palette, this.seed, e.assets.pixels('saturn_bands.png')));
+    this.profile = ringProfile(this.seed + 2, this.ringTint, e.assets.pixels('ring_profile.png'));
     this.ring = this.own(ringTexture(e.gl, this.profile));
     const m = this.mirror;
     this.skyTex = yield* this.sky({
@@ -108,17 +120,27 @@ export class Ringed extends Scene {
     if (this.style === 'dawn') {
       const g = glide(u, 0.55);
       const dist = logMix(3.4, 7.7, glide(u, 0.55) ** 0.82);
-      const cam = scale(dirFrom(m * mix(-11.5, 8.5, g), mix(5.4, 9.4, g)), dist);
+      /* we sit just under the ring plane with the sun above it, so the rings are seen the
+         way only a spacecraft sees them: lit from behind, thin rings glowing, the dense one dark */
+      const under = mix(5.4, 9.4, g);
+      const cam = scale(dirFrom(m * mix(-11.5, 8.5, g), -under), dist);
       const f = normalize(scale(cam, -1));
       const right = normalize(cross(f, [0, 1, 0]));
       const up = cross(right, f);
       const look = add(scale(right, m * mix(0.62, 0.98, g)), scale(up, mix(0.42, 0.24, g)));
+      /* the sun is placed against the limb itself: hidden, then breaking over it at
+         the middle of the shot, then climbing clear */
+      const clock = (m * mix(-36, 12, g) * Math.PI) / 180;
+      const limb = (Math.asin(1 / dist) * OBLATE) / Math.hypot(OBLATE * Math.sin(clock), Math.cos(clock));
+      const off = mix(mix(-2.3, 0.12, smooth(0.05, 0.46, u)), 2.1, smooth(0.52, 1.0, u));
+      const away = limb + (off * Math.PI) / 180;
+      const side = add(scale(right, Math.sin(clock)), scale(up, Math.cos(clock)));
       return {
         pos: cam,
         look,
         roll: -0.15 * m,
         fov: 36,
-        sun: dirFrom(180, 4.6),
+        sun: add(scale(f, Math.cos(away)), scale(side, Math.sin(away))),
         sunColor: [1.0, 0.9, 0.78],
         exposure: mix(1.2, 1.02, smooth(0.3, 0.7, u)),
         bloom: 0.052,
@@ -126,18 +148,18 @@ export class Ringed extends Scene {
       };
     }
     const g = glide(u, 0.45);
-    const dist = logMix(8.4, 5.5, glide(u / 0.68, 0.3)) * Math.pow(3.6, smooth(0.66, 1.0, u) ** 1.4);
+    const dist = logMix(8.6, 6.0, glide(u / 0.68, 0.3)) * Math.pow(3.6, smooth(0.66, 1.0, u) ** 1.4);
     const cam = scale(dirFrom(m * mix(-6, 9, g), mix(17, 10.5, g)), dist);
     const f = normalize(scale(cam, -1));
     const right = normalize(cross(f, [0, 1, 0]));
     const up = cross(right, f);
-    const look = add(scale(right, m * mix(-1.7, -0.2, glide(u, 0.2))), scale(up, mix(0.5, 0.04, g)));
+    const look = add(scale(right, m * mix(-1.12, -0.2, glide(u, 0.2))), scale(up, mix(0.5, 0.04, g)));
     return {
       pos: cam,
       look,
       roll: 0.2 * m,
       fov: 33,
-      sun: dirFrom(m * mix(165, 68, smooth(0.0, 0.9, u)), mix(7, 21, g)),
+      sun: dirFrom(m * mix(148, 66, smooth(0.0, 0.9, u)), mix(8, 21, g)),
       sunColor: [1.0, 0.95, 0.88],
       exposure: mix(0.9, 1.15, smooth(0.0, 0.45, u)) + 0.15 * smooth(0.7, 1, u),
       moon: [3.6 * m, -0.05, 1.4 - 1.2 * g, 0.065],
@@ -151,6 +173,10 @@ export class Ringed extends Scene {
       uSunColor: v.sunColor,
       uSunSize: 0.0042,
       uSunVis: sunVisibility(v.pos, v.sun, this.profile),
+      /* backlit, the shadowed ice still shows its lanes by light from the rest of the system */
+      uShadeLift: this.style === 'dawn' ? 1.7 : 0,
+      uPenumbra: this.style === 'dawn' ? 0 : 0.009,
+      uDazzle: this.style === 'dawn' ? Math.min(Math.sqrt(sunVisibility(v.pos, v.sun, this.profile)) * 1.15, 1) : 0,
       uSunI: 6.0,
       uRing: this.ring,
       uFlow: this.flow,
@@ -163,8 +189,10 @@ export class Ringed extends Scene {
       uHaze: this.palette === 'glacier' ? [0.7, 0.95, 1.1] : [1.25, 0.95, 0.66],
       uMoon: v.moon,
       uSky: this.skyTex,
-      uSkyGain: this.style === 'dawn' ? 0.58 : 0.2,
-      uStarGain: 1.0,
+      /* with the sun in frame the lens stops down and the faint sky sinks away */
+      uSkyGain: this.style === 'dawn' ? 0.34 * (1 - 0.7 * sunVisibility(v.pos, v.sun, this.profile)) : 0.14,
+      uNight: this.style === 'dawn' ? 0.0072 : 0.0008,
+      uStarGain: this.style === 'dawn' ? 1 - 0.75 * sunVisibility(v.pos, v.sun, this.profile) : 0.6,
     };
   }
 }

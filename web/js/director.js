@@ -24,6 +24,8 @@ export class Director {
     this.upcoming = null;
     this.cut = true;
     this.manualAge = 0;
+    /* a requested shot whose files are still arriving */
+    this.pending = null;
   }
 
   seedFor(index, cycle) {
@@ -38,7 +40,8 @@ export class Director {
     let w = this.worlds.get(key);
     if (!w) {
       const scene = shot.make(this.e, seed);
-      w = { key, scene, gen: scene.bake(), done: false, used: 0 };
+      w = { key, scene, gen: scene.bake(), done: false, used: 0, assets: ['sky.jpg', ...(shot.assets ?? [])] };
+      this.e.assets.ready(w.assets);
       this.worlds.set(key, w);
     }
     w.used = performance.now();
@@ -47,6 +50,8 @@ export class Director {
 
   /** Advance a bake. `budget` is a step count; Infinity finishes it. */
   work(w, budget = 1) {
+    if (!w.done && !w.started && !this.e.assets.ready(w.assets)) return false;
+    w.started = true;
     while (!w.done && budget-- > 0) w.done = !!w.gen.next().done;
     return w.done;
   }
@@ -62,9 +67,15 @@ export class Director {
   }
 
   show(index, cycle = this.cycle, u = 0) {
+    const world = this.load(index, cycle);
+    if (!world.done && !world.started && !this.e.assets.ready(world.assets)) {
+      this.pending = [index, cycle, u];
+      return;
+    }
+    this.pending = null;
     this.cycle = cycle;
     this.index = index;
-    this.current = this.load(index, cycle);
+    this.current = world;
     this.work(this.current, Infinity);
     this.u = u;
     this.elapsed = u * SHOTS[index].duration;
@@ -112,6 +123,8 @@ export class Director {
   }
 
   update(dt) {
+    if (this.pending) this.show(...this.pending);
+    if (!this.current) return;
     const shot = this.shot;
     const step = this.paused ? 0 : dt;
     this.clock += step * (this.manual ? this.speed : 1);
@@ -174,6 +187,7 @@ export class Director {
   }
 
   render() {
+    if (!this.current) return;
     const f = this.frame();
     this.e.render(this.current.scene, f.cam, f.state, f.look, { cut: this.cut });
     this.cut = false;

@@ -1,2 +1,5 @@
 shots/
 __pycache__/
+assets_raw/
+.record-*
+*.mp4

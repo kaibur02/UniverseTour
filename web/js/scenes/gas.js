@@ -10,7 +10,7 @@ export const PALETTES = {
   terra: { bands: ['888888'], pole: '888888', storm: 'ffffff', turb: 0.75, freq: 9, soft: 1, storms: 7, contrast: 1, eddy: 0 },
   saturn: {
     bands: ['c7ad82', 'dcc9a0', 'ab9069', 'e4d7b8', '94806a', 'c2a67c', 'd3bd93'],
-    pole: '5f6678', storm: 'efe6cf', turb: 0.15, freq: 17, soft: 1.0, storms: 1, contrast: 0.12, eddy: 0,
+    pole: '5f6678', storm: 'efe6cf', turb: 0.15, freq: 17, soft: 1.0, storms: 0, contrast: 0.12, eddy: 0,
   },
   jupiter: {
     bands: ['c9bba5', '8f6247', 'd8cfc0', '6b4a3b', 'ad8f74', '7d6c63', 'cbbda6', '9c7558', 'b7ada0'],
@@ -30,8 +30,22 @@ export const PALETTES = {
   },
 };
 
+/** Saturn's own bands, as measured from Cassini's portrait, with grain finer than it resolves. */
+function measuredBands(gl, scan, seed) {
+  const n = scan.width;
+  const data = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) {
+    const lat = (i / (n - 1)) * 2 - 1;
+    const fine = 1 + (noise1(lat * 70, seed) - 0.5) * 0.09 + (noise1(lat * 190, seed + 3) - 0.5) * 0.06 + (noise1(lat * 520, seed + 7) - 0.5) * 0.03;
+    for (let c = 0; c < 3; c++) data[i * 4 + c] = Math.pow(scan.data[i * 4 + c] / 255, 2.2) * fine;
+    data[i * 4 + 3] = 1;
+  }
+  return texture(gl, '2d', { w: n, h: 1, mips: true, data });
+}
+
 /** Latitude colour profile, designed from the palette rather than pure noise. */
-export function bandTexture(gl, name, seed) {
+export function bandTexture(gl, name, seed, scan = null) {
+  if (scan && name === 'saturn') return measuredBands(gl, scan, seed);
   const pal = PALETTES[name];
   const r = rng(seed + 11);
   const n = 2048;
@@ -143,6 +157,7 @@ uniform vec3 uStormTint;
 uniform float uFlowSize;
 uniform float uEddy;
 uniform float uContrast2;
+uniform float uCalm;
 uniform vec4 uCyclone;
 /* small vortices placed in a lattice: marbling far below the baked flow's resolution */
 vec3 eddies(vec3 q, float freq, float strength, float foot) {
@@ -212,7 +227,7 @@ vec3 gasAlbedo(vec3 n, float foot, out float relief) {
     if (k3 > 0.0) puff += k3 * (0.52 - worley(s * 1400.0 + noise3(s * 900.0) * 0.8)) * 0.14;
     puff *= uEddy * (0.25 + 0.95 * smoothstep(-0.2, 0.25, b + a * 0.6));
   }
-  float lat = q.y + (0.026 * a + 0.0085 * b) * (1.0 + uEddy * 1.3) + 0.0016 * c + 0.0022 * puff;
+  float lat = q.y + ((0.026 * a + 0.0085 * b) * (1.0 + uEddy * 1.3) + 0.0016 * c) * (1.0 - uCalm) + 0.0022 * puff;
   vec3 col = textureLod(uBands, vec2(lat * 0.5 + 0.5, 0.5), max(log2(foot * 1024.0), 0.0)).rgb;
   float e = fbmLod(still_ * 2300.0 + c * 4.0, foot * 2300.0, 3, 0.6) + puff * 0.9;
   col *= max(1.0 + (0.30 * a + 0.34 * b + 0.18 * c + 0.1 * e) * uContrast2, 0.15);
@@ -246,8 +261,43 @@ vec3 gasAlbedo(vec3 n, float foot, out float relief) {
 export const RING_IN = 1.18;
 export const RING_OUT = 2.46;
 
+/* the measured cut: Cassini's natural colour scan, 4096 samples across these radii in kilometres */
+const SCAN_IN = 74950;
+const SCAN_KM = 15.39;
+/* [outer radius km, optical depth, typical brightness of the zone in the scan] */
+const ZONES = [[91975, 0.1, 0.045], [117500, 1.7, 0.56], [122050, 0.1, 0.045], [136800, 0.8, 0.26], [150000, 0.02, 0.2]];
+const toLinear = (v) => Math.pow(v / 255, 2.2);
+
+/** Radial ring structure from Saturn's own rings: rgb albedo, a = optical depth. */
+function measuredProfile(seed, tint, scan) {
+  const n = 4096;
+  const data = new Float32Array(n * 4);
+  const tau = new Float32Array(n);
+  const wash = tint === 'ice' ? [0.86, 0.98, 1.16] : tint === 'rust' ? [1.04, 0.82, 0.7] : [1.04, 0.96, 0.82];
+  for (let i = 0; i < n; i++) {
+    const r = RING_IN + ((i + 0.5) / n) * (RING_OUT - RING_IN);
+    const x = (r * 60268 - SCAN_IN) / SCAN_KM;
+    if (x < 0 || x > 4090) continue;
+    const j = Math.floor(x);
+    const f = x - j;
+    const rgb = [0, 1, 2].map((c) => toLinear(scan.data[j * 4 + c] * (1 - f) + scan.data[(j + 1) * 4 + c] * f));
+    const lum = 0.3 * rgb[0] + 0.55 * rgb[1] + 0.15 * rgb[2];
+    const zone = ZONES.find((z) => r * 60268 < z[0]) ?? ZONES[ZONES.length - 1];
+    /* grain finer than the scan resolves */
+    const fine = Math.max(0, 1 + (noise1(r * 610, seed + 2) - 0.5) * 0.55 + (noise1(r * 1500, seed + 3) - 0.5) * 0.45);
+    let t = zone[1] * Math.min(Math.pow(lum / zone[2], 1.7), 2.2) * fine;
+    if (lum < 0.004) t = 0;
+    const ringlets = 1 + (noise1(r * 95, seed + 8) - 0.5) * 0.3 + (noise1(r * 260, seed + 9) - 0.5) * 0.2;
+    const albedo = Math.min(0.09 + 1.0 * lum, 0.7) * ringlets;
+    tau[i] = t;
+    data.set([...rgb.map((v, c) => (v / Math.max(lum, 1e-4)) * albedo * wash[c]), t], i * 4);
+  }
+  return { data, tau, n };
+}
+
 /** Radial ring structure: rgb albedo, a = optical depth. */
-export function ringProfile(seed, tint = 'saturn') {
+export function ringProfile(seed, tint = 'saturn', scan = null) {
+  if (scan) return measuredProfile(seed, tint, scan);
   const n = 4096;
   const data = new Float32Array(n * 4);
   const tau = new Float32Array(n);
@@ -301,4 +351,6 @@ export const gasLook = (name) => ({
   uStormTint: stormTint(name),
   uEddy: PALETTES[name].eddy,
   uContrast2: PALETTES[name].contrast,
+  /* a hazy planet's bands barely wander */
+  uCalm: name === 'saturn' ? 0.8 : 0,
 });

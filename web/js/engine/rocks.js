@@ -160,6 +160,40 @@ function* sculpt(verts, seed, shard) {
   return pos.map((q) => [q[0] / mean, q[1] / mean, q[2] / mean]);
 }
 
+/**
+ * A real body from its measured radii (Eros, Itokawa, Phobos, Bennu: NASA shape
+ * models resampled onto this sphere), with rubble finer than the models resolve.
+ */
+function* measured(verts, radii, seed) {
+  const n = noise3(seed * 977 + 13);
+  const pos = new Array(verts.length);
+  for (let i = 0; i < verts.length; i++) {
+    const p = verts[i];
+    let k = 1;
+    let f = 4.2;
+    let a = 0.075;
+    for (let o = 0; o < 5; o++) {
+      const v = n(p[0] * f + o * 5.7, p[1] * f, p[2] * f);
+      k += a * (o < 2 ? v * 0.7 : Math.abs(v) - 0.26);
+      f *= 2.1;
+      a *= 0.58;
+    }
+    const r = radii[i] * k;
+    pos[i] = [p[0] * r, p[1] * r, p[2] * r];
+    if (i % 4000 === 3999) yield;
+  }
+  /* comparable in size to the generated bodies, and none reaching past their bounds */
+  let mean = 0;
+  let far = 0;
+  for (const q of pos) {
+    const l = Math.hypot(q[0], q[1], q[2]);
+    mean += l;
+    far = Math.max(far, l);
+  }
+  const unit = Math.max(mean / pos.length, far / 1.62);
+  return pos.map((q) => [q[0] / unit, q[1] / unit, q[2] / unit]);
+}
+
 /** Crevice darkening: how far each vertex sits below its smoothed surroundings. */
 function* occlusion(pos, faces) {
   const count = pos.length;
@@ -299,6 +333,8 @@ uniform vec3 uBounce;
 uniform vec3 uBelow;
 uniform vec3 uFill;
 uniform float uSlab;
+/* 1 softens the bare rock into rounded, snow-covered ice */
+uniform float uSnow;
 uniform float uCamY;
 uniform vec4 uHaze;
 uniform sampler2DShadow uShadow;
@@ -355,7 +391,7 @@ void main() {
   float h = relief(q, foot);
   vec3 g = vec3(relief(q + vec3(e, 0, 0), foot), relief(q + vec3(0, e, 0), foot), relief(q + vec3(0, 0, e), foot)) - h;
   g /= e;
-  vec3 nb = normalize(no - (g - no * dot(g, no)) * 0.95);
+  vec3 nb = normalize(no - (g - no * dot(g, no)) * (0.95 - 0.42 * uSnow));
   vec3 n = normalize(turn(nb, vRot.xyz, vRot.w));
   vec3 ng = normalize(turn(no, vRot.xyz, vRot.w));
 
@@ -374,16 +410,19 @@ void main() {
   cover = mix(0.32, 1.0, cover);
   /* airless regolith: flatter than a matte ball, bright right up to the limb */
   float lit = max(ndl, 0.0);
-  float diff = mix(lit, 1.6 * lit / (lit + nv), 0.45);
+  /* the view angle is held off zero, or every sunward silhouette would glow as a white line */
+  float diff = mix(lit, 1.6 * lit / (lit + max(nv, 0.34)), 0.4);
   vec3 sunE = uSunColor * uSunI * cover * shade * geo;
   vec3 col = albedo * sunE * diff * 0.3;
   vec3 hv = normalize(uSun - d);
   float glint = pow(saturate(noise(q * 34.0) * 1.7), 6.0) * (1.0 - smoothstep(0.1, 0.35, foot * 34.0));
   col += uIce * sunE * (pow(max(dot(n, hv), 0.0), 26.0) * 0.05 * frost + pow(max(dot(n, hv), 0.0), 8.0) * glint * 0.24);
-  /* light bleeding through thin edges when looking toward the sun */
+  /* light bleeding through thin ice when looking toward the sun: a soft glow inside
+     the edge that has died away before the silhouette itself */
   float toward = pow(saturate(dot(d, uSun)), 5.0);
-  float rim = pow(1.0 - saturate(dot(ng, -d)), 2.6);
-  col += uIce * albedo * uSunColor * vec3(0.7, 0.9, 1.15) * uSunI * cover * (rim * (0.04 + 0.5 * toward) + 0.025 * toward) * ao * (0.35 + 0.65 * frost);
+  float graze = saturate(dot(n, -d));
+  float rim = pow(1.0 - graze, 2.0) * smoothstep(0.0, 0.55, saturate(dot(ng, -d)));
+  col += uIce * albedo * uSunColor * vec3(0.7, 0.9, 1.15) * uSunI * cover * (rim * (0.025 + 0.2 * toward) + 0.025 * toward) * ao * (0.35 + 0.65 * frost);
   /* the great bright sheet below, the planet, and the black sky above */
   col += albedo * uBelow * pow(saturate(0.52 - 0.5 * n.y), 1.4) * ao;
   col += albedo * uBounce * saturate(dot(n, uBounceDir) * 0.75 + 0.25) * ao;
@@ -424,11 +463,15 @@ export function boulderShapes(seed, count = 4, level = 4) {
 
 export class RockField {
   /** Generator: sculpts the shapes in small steps so the work spreads over frames. */
-  static *build(engine, { seed = 1, shards = 2 } = {}) {
+  static *build(engine, { seed = 1, shards = 2, shapes = null } = {}) {
     sphereCache ??= yield* icosphere(LEVELS);
     const meshes = [];
     for (let v = 0; v < VARIANTS; v++) {
-      const pos = yield* sculpt(sphereCache.verts, seed * 11 + v + 1, v >= VARIANTS - shards);
+      const verts = sphereCache.verts;
+      const real = shapes && v < VARIANTS - shards && (v + 1) * verts.length <= shapes.length;
+      const pos = real
+        ? yield* measured(verts, shapes.subarray(v * verts.length, (v + 1) * verts.length), seed + v)
+        : yield* sculpt(verts, seed * 11 + v + 1, v >= VARIANTS - shards);
       const ao = yield* occlusion(pos, sphereCache.levels[LEVELS].faces);
       const levels = [null];
       const finest = normals(pos, pos.length, sphereCache.levels[LEVELS].faces);
@@ -582,11 +625,15 @@ export class RockField {
           if (t.ceil !== undefined) wy = Math.min(wy, t.ceil - size * 1.35);
           const y = wy - cam.pos[1];
           if (x * x + y * y + z * z < (size * 1.05 + (t.clear ?? 0)) ** 2) continue;
-          const variant = (next() * VARIANTS) | 0;
+          /* `whole` tiers leave out the broken shards, which end the list of shapes */
+          /* or `kinds` names the shapes this tier may draw on */
+          const any = next();
+          const variant = t.kinds ? t.kinds[(any * t.kinds.length) | 0] : (any * (t.whole ? VARIANTS - 2 : VARIANTS)) | 0;
           const rate = (t.spin ?? 0.12) * Math.min(2.4, Math.sqrt(t.size[1] / Math.max(size, t.size[0])) * 0.6);
           const [ax, ay, az, angle] = spin(rate);
-          /* from rounded aggregates to flat slabs and long splinters */
-          emit(x, y, z, size, variant, ax, ay, az, angle, 0.72 + next() * 0.72, 0.42 + next() * 0.62, 0.7 + next() * 0.5, next(), 0);
+          /* from rounded aggregates to flat slabs and long splinters, unless the tier holds to lumps */
+          const [lo, wide] = t.lumps ? [[0.78, 0.55, 0.74], [0.54, 0.46, 0.42]] : [[0.72, 0.42, 0.7], [0.72, 0.62, 0.5]];
+          emit(x, y, z, size, variant, ax, ay, az, angle, lo[0] + next() * wide[0], lo[1] + next() * wide[1], lo[2] + next() * wide[2], next(), 0);
         }
       }
     }
@@ -634,7 +681,7 @@ export class RockField {
    * Draw tiers (and hand-placed bodies) over the reconstructed frame. `f` is the
    * late-pass frame; `shadowReach` is how far around the viewer shadows are cast.
    */
-  draw(f, uniforms, tiers, { bodies = [], shadowReach = 12, occlude = false } = {}) {
+  draw(f, uniforms, tiers, { bodies = [], shadowReach = 12, occlude = false, behind = null } = {}) {
     const { gl } = this.e;
     const cam = f.cam;
     const sun = uniforms.uSun;
@@ -671,6 +718,7 @@ export class RockField {
       this.program.use({
         ...f.uniforms,
         uBelow: [0, 0, 0],
+        uSnow: 0,
         ...uniforms,
         uCamY: cam.pos[1],
         uShadow: { target: gl.TEXTURE_2D, tex: this.shadowTex },
@@ -681,6 +729,8 @@ export class RockField {
         uOcclude: occlude ? 1 : 0,
       });
       this.submit();
+      /* anything finer than a rock, hidden wherever a rock is nearer */
+      behind?.();
       gl.disable(gl.DEPTH_TEST);
     });
   }

@@ -33,7 +33,7 @@ export class Scene {
   }
 
   *sky(options) {
-    const size = 1536;
+    const size = 2048;
     return this.own(yield* bakeSky(this.e, { size, ...options }));
   }
 

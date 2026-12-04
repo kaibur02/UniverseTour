@@ -39,11 +39,20 @@ slower than feels natural.
 
 Then the cycle repeats with new seeds: other palettes, other camera sides.
 
+## Version 3: real data, a different experiment
+
+Versions 1 and 2 asked how far code alone can go: no pictures, videos or model
+files. Version 3 drops that rule on purpose and asks what the same renderer can
+do with real measurements to start from. Where NASA or ESA recorded the thing,
+use the recording; keep code for light, depth, motion and everything nobody has
+photographed. A photograph is never shown flat as it came: it is wrapped, lit,
+given relief, quilted or cut apart, then rendered by the same optics as the rest.
+
 ## Technique
 
 Raw WebGL2, no libraries, no build step, tuned on a desktop RX 9070 XT. Each
 discovery is its own fragment-shader world in its own units; heavy structure
-(cloud flow, terrain, dust volumes, galaxy arms) is generated once on the GPU,
+(cloud flow, terrain, galaxy structure, star sky) is baked once on the GPU,
 then ray traced live. Temporal reconstruction upsamples an internal resolution
 that adapts to hold the frame rate.
 

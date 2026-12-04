@@ -1,7 +1,8 @@
 /**
- * First light: a low orbit over an ocean world as its sun clears the horizon.
- * Weather and land are baked at high resolution over the country the camera
- * will cross (and coarsely everywhere else), then given depth live: clouds are
+ * First light: a low orbit as the sun clears the horizon over Hurricane Ian,
+ * 27 September 2022. The weather is NASA's VIIRS picture of that day, the land
+ * its Blue Marble and the city lights its Black Marble; beyond those pictures
+ * the world is generated. Everything is then given depth live: clouds are
  * marched as a layer with real tops, and both they and the mountains throw
  * shadows that stretch for hundreds of kilometres at the terminator.
  */
@@ -18,8 +19,20 @@ const BO = [6.5, 18.0, 0.8];
 const ALT = 0.064;
 /* half extent of the detailed region, as a tangent of the angle from its centre */
 const SPAN = 0.62;
-const CLOUD_TOP = 0.0048;
+const CLOUD_TOP = 0.0038;
 const CLOUD_BASE = 0.0007;
+
+const GEO = `
+uniform mat3 uGeo;
+/* where a point of this world falls on the satellite pictures (latitude 2 to 58, longitude -114 to -58) */
+vec2 geoUV(vec3 n, out float inside) {
+  vec3 e = uGeo * n;
+  vec2 uv = vec2((atan(e.x, e.z) - radians(-114.0)) / radians(56.0), (radians(58.0) - asin(clamp(e.y, -1.0, 1.0))) / radians(56.0));
+  vec2 k = smoothstep(vec2(0.0), vec2(0.035), min(uv, 1.0 - uv));
+  inside = k.x * k.y;
+  return uv;
+}
+`;
 
 const WEATHER = `
 uniform float uSeed;
@@ -161,14 +174,67 @@ vec4 landField(vec3 n) {
 }
 `;
 
+const REAL = `
+uniform sampler2D uPhoto;
+uniform sampler2D uBase;
+uniform float uTexel;
+float landIn(vec3 base) { return smoothstep(-0.012, 0.022, max(base.r, base.g) - base.b); }
+/* cloud cover and height read from the satellite picture */
+vec4 cloudBoth(vec3 n) {
+  float inside;
+  vec2 uv = geoUV(n, inside);
+  if (inside <= 0.0) return cloudField(n);
+  float lod = max(log2(uTexel / (radians(56.0) / 8192.0)), 0.0);
+  vec3 c = textureLod(uPhoto, uv, lod).rgb, wide = textureLod(uPhoto, uv, lod + 4.0).rgb;
+  vec3 soft = textureLod(uPhoto, uv, lod + 1.6).rgb, mass = textureLod(uPhoto, uv, lod + 3.0).rgb;
+  vec3 base = pow(textureLod(uBase, uv, lod).rgb, vec3(0.4545));
+  float white = min(c.r, min(c.g, c.b)), around = min(wide.r, min(wide.g, wide.b));
+  float isLand = landIn(base);
+  float floor_ = mix(0.085, max(min(base.r, min(base.g, base.b)) * 1.2 + 0.17, 0.3), isLand);
+  float cover = smoothstep(0.0, 0.5, white - floor_);
+  float thick = smoothstep(0.4, 0.97, white);
+  /* only great masses of cloud stand tall; a small bright puff stays low */
+  float bulk = smoothstep(0.25, 0.85, min(mass.r, min(mass.g, mass.b)));
+  float rounded = min(soft.r, min(soft.g, soft.b));
+  float hp = rounded - around;
+  vec4 fine = cloudField(n);
+  float height = cover * (0.07 + 0.1 * thick + 0.27 * bulk + clamp(hp, -0.12, 0.3) * 0.34);
+  /* the storm stands far above everything around it, walled round a clear eye */
+  float r = length(n - uCyc[0].xyz);
+  height += cover * (0.27 * exp(-pow(r / 0.075, 2.0)) + 0.2 * exp(-pow((r - 0.012) / 0.008, 2.0)));
+  height *= 0.95 + 0.1 * fine.a;
+  float grain = saturate(0.5 + (white - around) * 2.6 + (fine.a - 0.5) * 0.5);
+  float veil = saturate((white - floor_) * 1.2) * (1.0 - thick) * 0.3;
+  vec4 real = vec4(saturate(cover * (0.94 + 0.12 * fine.a)), saturate(height), veil, grain);
+  return inside >= 1.0 ? real : mix(fine, real, inside);
+}
+vec4 landBoth(vec3 n) {
+  float inside;
+  vec2 uv = geoUV(n, inside);
+  if (inside <= 0.0) return landField(n);
+  float lod = max(log2(uTexel / (radians(56.0) / 4096.0)), 0.0);
+  vec3 base = pow(textureLod(uBase, uv, lod).rgb, vec3(0.4545)), wide = pow(textureLod(uBase, uv, lod + 3.5).rgb, vec3(0.4545));
+  const vec3 L = vec3(0.3, 0.55, 0.15);
+  float hp = dot(base - wide, L);
+  float isLand = landIn(base);
+  vec4 gen = landField(n);
+  float rough = smoothstep(0.17, 0.4, dot(wide, L));
+  float elev = mix(-0.035, 0.012 + max(hp, -0.02) * 0.22 + ridged(n * 190.0 + gen.b, 5) * 0.045 * rough, isLand);
+  vec4 real = vec4(elev, gen.g, gen.b * 0.4, 0.0);
+  return inside >= 1.0 ? real : mix(gen, real, inside);
+}
+`;
+
 const bakeSource = (kind, field) => `${HEAD}${GNOISE}${kind === 'cube' ? CUBE_DIR : 'uniform vec2 uSize2;\nuniform vec3 uC;\nuniform vec3 uX;\nuniform vec3 uZ;'}
-${WEATHER}
+${GEO}${WEATHER}${REAL}
 void main() {
   vec3 n = ${kind === 'cube' ? 'faceDir()' : `normalize(uC + (uX * (gl_FragCoord.x / uSize2.x * 2.0 - 1.0) + uZ * (gl_FragCoord.y / uSize2.y * 2.0 - 1.0)) * ${SPAN.toFixed(3)})`};
   fragColor = ${field}(n);
 }`;
 
-const FS = `${HEAD}${NOISE}${VIEW}${SKY}
+const FS = `${HEAD}${NOISE}${VIEW}${SKY}${GEO}
+uniform sampler2D uDay;
+uniform sampler2D uLights;
 uniform sampler2D uCloudNear;
 uniform sampler2D uLandNear;
 uniform samplerCube uCloudFar;
@@ -241,7 +307,7 @@ vec2 cloud(vec3 n, float foot, out vec4 v) {
     float puff = 0.0;
     if (k1 > 0.0) puff += k1 * (0.52 - worley(m * 950.0 + noise3(m * 430.0) * 0.9));
     if (k2 > 0.0) puff += k2 * (0.52 - worley(m * 2900.0 + noise3(m * 1300.0) * 0.8)) * 0.5;
-    h = max(h + puff * 0.15 * saturate(h * 4.0), 0.0);
+    h = max(h + puff * 0.085 * saturate(h * 4.0), 0.0);
     cover = saturate(cover + puff * 0.55 * cover * (1.0 - cover) * 2.0);
   }
   return vec2(cover, CBASE + h * (CTOP - CBASE));
@@ -283,6 +349,13 @@ vec3 ground(vec3 p, vec3 d, float t) {
   float shade = max(mu0, -0.02) > -0.019 ? cloudShadow(p * 1.00008, foot) : 1.0;
   float land = smoothstep(-0.0018, 0.0022, elev);
   float fine = fbmLod(n * 1500.0, foot * 1500.0, 4, 0.6);
+  float real;
+  vec2 geo = geoUV(n, real);
+  vec3 day = vec3(0.0);
+  if (real > 0.0) {
+    day = textureLod(uDay, geo, max(log2(foot / (radians(56.0) / 4096.0)), 0.0)).rgb;
+    land = mix(land, smoothstep(-0.0015, 0.004, max(day.r, day.g) - day.b * 0.95), real);
+  }
   vec3 col = vec3(0.0);
   if (land > 0.0) {
     float e = max(foot, 0.00016);
@@ -320,12 +393,14 @@ vec3 ground(vec3 p, vec3 d, float t) {
     /* beaches and river threads */
     albedo = mix(albedo, uLand * 1.9, smoothstep(0.006, 0.0, elev) * 0.6);
     albedo = mix(albedo, uSea * 2.4 + 0.006, saturate(v.a * (1.0 - foot * 1200.0) * 1.2));
+    albedo = mix(albedo, day * 1.9 * max(1.0 + fine * 0.5, 0.4) + 0.004, real);
     float direct = max(dot(nn, uSun), 0.0) * vis;
     col = albedo / PI * (sun * direct * shade * SUNI * 1.55 + sky * (1.5 + 0.8 * dot(nn, n)));
   }
   if (land < 1.0) {
     float shelf = exp(min(elev, 0.0) * 190.0);
     vec3 water = mix(uSea * (0.75 + 0.5 * saturate(0.5 + v.g * 1.5)), uSea * 4.0 + vec3(0.002, 0.024, 0.022), shelf * 0.7);
+    water = mix(water, day * 1.5 + vec3(0.0016, 0.0055, 0.014), real);
     /* wind lanes, slicks and the long swell all change how the sun glances off */
     float gust = fbmLod(n * 52.0 + vec3(v.g * 3.0), foot * 52.0, 5, 0.62);
     float slick = fbmLod(n * vec3(180.0, 330.0, 220.0) + noise3(n * 70.0) * 2.5, foot * 330.0, 5, 0.62);
@@ -352,7 +427,17 @@ vec3 ground(vec3 p, vec3 d, float t) {
     float roads = pow(saturate(1.0 - abs(noise(n * 260.0 + noise3(n * 90.0) * 1.4)) * 7.0), 3.0);
     float keep = 1.0 - smoothstep(0.4, 1.2, foot * 760.0);
     float inland = land * smoothstep(0.2, 0.55, fbmLod(n * 23.0 + 17.0, foot * 23.0, 4, 0.6));
-    col += vec3(1.0, 0.56, 0.2) * ((coast * town + inland * 0.5) * mix(0.07, pow(grid, 2.2), keep) * 0.6 + roads * inland * town * 0.05) * night;
+    vec3 lamps = vec3(1.0, 0.56, 0.2) * ((coast * town + inland * 0.5) * mix(0.07, pow(grid, 2.2), keep) * 0.6 + roads * inland * town * 0.05);
+    if (real > 0.0) {
+      float lod = max(log2(foot / (radians(56.0) / 4096.0)), 0.0);
+      vec3 seen = textureLod(uLights, geo, lod).rgb;
+      float glow = max(dot(seen, vec3(0.5, 0.45, 0.05)) - 0.012, 0.0);
+      float halo = max(dot(textureLod(uLights, geo, lod + 3.0).rgb, vec3(0.5, 0.45, 0.05)) - 0.013, 0.0);
+      /* the satellite's pixels broken into clusters of lamps */
+      float spark = mix(1.0, 0.35 + pow(grid, 1.6) * 3.2, keep);
+      lamps = mix(lamps, vec3(1.0, 0.64, 0.3) * (glow * 1.9 * spark + halo * 0.55) + vec3(1.0, 0.86, 0.66) * pow(glow, 2.0) * 2.2, real);
+    }
+    col += lamps * night;
   }
   return col;
 }
@@ -408,8 +493,20 @@ void clouds(vec3 o, vec3 d, float tp, inout vec3 col, inout float depth) {
     float albedo = 0.7 + 0.26 * v.a;
     float silver = pow(saturate(dot(d, uSun)), 6.0) * (1.0 - wsum * 0.7);
     /* a moon out of frame silvers the night side weather */
-    sky += vec3(0.0042, 0.0062, 0.0105) * smoothstep(0.05, -0.16, mu0);
+    sky += vec3(0.0027, 0.0043, 0.0086) * smoothstep(0.05, -0.16, mu0);
     vec3 lit = albedo / PI * (sun * shade * (wrap * 1.25 + max(mu0, 0.0) * 0.2 + silver * 2.2) * SUNI * 1.35 + sky * (1.6 + 3.4 * up) * (0.55 + 0.45 * nn.y * nn.y));
+    {
+      float inside;
+      vec2 geo = geoUV(n, inside);
+      if (inside > 0.0) {
+        /* cities shine up into the weather above them */
+        vec3 below = textureLod(uLights, geo, 5.6).rgb;
+        vec3 wider = textureLod(uLights, geo, 7.4).rgb;
+        float lamp = max(dot(below, vec3(0.5, 0.45, 0.05)) - 0.013, 0.0) + max(dot(wider, vec3(0.5, 0.45, 0.05)) - 0.013, 0.0) * 1.3;
+        /* thin cloud passes more of it than the thick tops */
+        lit += vec3(1.0, 0.52, 0.21) * lamp * (0.55 - 0.22 * v.a) * inside * smoothstep(0.03, -0.1, mu0);
+      }
+    }
     /* thunder flickering inside the dark side */
     float night = smoothstep(0.03, -0.12, mu0);
     if (night > 0.0) {
@@ -489,13 +586,14 @@ void main() {
     float pr = 3.0 / (16.0 * PI) * (1.0 + c * c);
     vec3 light = (sum * BR * pr + sumM * BM * (hg(c, 0.76) * 0.9 + hg(c, 0.2) * 0.1)) * SUNI;
     /* multiple scattering keeps the shadowed limb a deep blue rather than black */
-    light += sum * BR * 0.011 * SUNI + vec3(0.0004, 0.0011, 0.0033) * (1.0 - T) * 0.6;
+    light += sum * BR * (0.0055 + 0.0055 * pow(saturate(c), 4.0)) * SUNI + vec3(0.0004, 0.0011, 0.0033) * (1.0 - T) * 0.6;
     /* a thin high haze fades the blue softly out into black */
     if (tp < 0.0) {
       float alt = length(o + d * mid) - 1.0;
       float fadeTop = smoothstep(0.0275, 0.017, alt);
       float lit = smoothstep(-0.2, 0.12, dot(normalize(o + d * mid), uSun));
-      light += vec3(0.012, 0.034, 0.12) * exp(-max(alt - 0.012, 0.0) / 0.0085) * smoothstep(0.004, 0.016, alt) * fadeTop * lit * (0.3 + 0.9 * pow(saturate(c), 6.0));
+      /* strongest by the sun, thinning quickly with height and around the limb */
+      light += vec3(0.012, 0.034, 0.12) * exp(-max(alt - 0.012, 0.0) / 0.0062) * smoothstep(0.004, 0.016, alt) * fadeTop * lit * (0.07 + 0.35 * pow(saturate(c), 6.0) + 0.8 * pow(saturate(c), 30.0));
     }
     col = col * mix(T, vec3(1.0), over * 0.35) + light * (1.0 - over * 0.28);
     float low = length(o + d * mid) - 1.0;
@@ -508,9 +606,9 @@ void main() {
   float glare = 0.55 * exp(-ang / 0.006) + 0.075 * exp(-ang / 0.03) + 0.009 * exp(-ang / 0.12) + 0.0009 * exp(-ang / 0.55);
   vec3 sv = normalize(cross(uSun, vec3(0.0, 1.0, 0.0))), su = cross(sv, uSun);
   float az = atan(dot(d, su), dot(d, sv));
-  float spikes = pow(abs(cos(az * 3.0 + 0.4)), 220.0) * exp(-ang / 0.035) * 0.008 * (0.5 + 0.5 * sin(az * 5.0 + 1.0)) + pow(abs(cos(az * 7.0 + 1.9)), 80.0) * exp(-ang / 0.016) * 0.007;
+  float spikes = pow(abs(cos(az * 3.0 + 0.4)), 220.0) * exp(-ang / 0.035) * 0.0036 * (0.5 + 0.5 * sin(az * 5.0 + 1.0)) + pow(abs(cos(az * 7.0 + 1.9)), 80.0) * exp(-ang / 0.016) * 0.0028;
   glare *= 1.0 + 0.11 * noise(vec3(az * 7.0, ang * 30.0, 2.0)) * smoothstep(0.004, 0.03, ang);
-  col += (glare + spikes) * uSunVis * SUNI * 1.5;
+  col += (glare + spikes * 0.7) * uSunVis * SUNI * 1.5;
   fragColor = vec4(col, depth);
 }`;
 
@@ -523,15 +621,35 @@ const LOOKS = [
 
 /* a direction from the climb angle along the orbit and the angle off to the side */
 const place = (climb, side) => normalize([Math.sin(side), Math.cos(climb) * Math.cos(side), -Math.sin(climb) * Math.cos(side)]);
+/* the direction of flight at that point */
+const forwardAt = (climb, side) => normalize([0, -Math.sin(climb) * Math.cos(side), -Math.cos(climb) * Math.cos(side)]);
+
+/**
+ * The rotation taking this world onto the Earth so that the point `here`, flown
+ * over towards `ahead`, becomes [latitude, longitude] flown on a compass heading.
+ */
+function orient(here, ahead, [lat, lon], heading) {
+  const rad = Math.PI / 180;
+  const [a, o, h] = [lat * rad, lon * rad, heading * rad];
+  const spot = [Math.cos(a) * Math.sin(o), Math.sin(a), Math.cos(a) * Math.cos(o)];
+  const east = [Math.cos(o), 0, -Math.sin(o)];
+  const north = [-Math.sin(a) * Math.sin(o), Math.cos(a), -Math.sin(a) * Math.cos(o)];
+  const to = add(scale(east, Math.sin(h)), scale(north, Math.cos(h)));
+  const local = [ahead, normalize(cross(ahead, here)), here];
+  const earth = [to, normalize(cross(to, spot)), spot];
+  const m = new Float32Array(9);
+  for (let col = 0; col < 3; col++) for (let row = 0; row < 3; row++) m[col * 3 + row] = earth.reduce((sum, v, k) => sum + v[row] * local[k][col], 0);
+  return m;
+}
 
 export class Terra extends Scene {
   constructor(engine, seed) {
     super(engine, seed);
     this.main = engine.program('terra', FS);
-    this.cloudNear = engine.program('terracloudnear', bakeSource('near', 'cloudField'));
-    this.landNear = engine.program('terralandnear', bakeSource('near', 'landField'));
-    this.cloudFar = engine.program('terracloudfar', bakeSource('cube', 'cloudField'));
-    this.landFar = engine.program('terralandfar', bakeSource('cube', 'landField'));
+    this.cloudNear = engine.program('terracloudnear', bakeSource('near', 'cloudBoth'));
+    this.landNear = engine.program('terralandnear', bakeSource('near', 'landBoth'));
+    this.cloudFar = engine.program('terracloudfar', bakeSource('cube', 'cloudBoth'));
+    this.landFar = engine.program('terralandfar', bakeSource('cube', 'landBoth'));
     const r = rng(seed + 131);
     this.look = LOOKS[seed % 4];
     this.mirror = seed === 0 ? 1 : r() < 0.5 ? -1 : 1;
@@ -540,8 +658,12 @@ export class Terra extends Scene {
     this.axisX = normalize(cross(this.centre, [0, 0, 1]));
     this.axisZ = cross(this.axisX, this.centre);
     const j = () => (seed === 0 ? 0 : (r() - 0.5) * 0.06);
+    const eye = [0.405 + j(), -m * 0.062 + j()];
+    /* the orbit heads north-east across the storm; the seed swings the heading a little */
+    const heading = (m > 0 ? 48 : 66) + (seed === 0 ? 0 : (r() - 0.5) * 24);
+    this.geo = orient(place(...eye), forwardAt(...eye), [23.4, -83.5], heading);
     this.cyclones = new Float32Array([
-      ...place(0.452 + j(), -m * 0.062 + j()), 0.08,
+      ...place(...eye), 0.08,
       ...place(0.72 + j(), m * 0.2 + j()), 0.06,
       ...place(0.27 + j(), m * 0.27 + j()), 0.045,
     ]);
@@ -549,22 +671,30 @@ export class Terra extends Scene {
 
   *bake() {
     const e = this.e;
-    const common = { uSeed: (this.seed % 19) * 1.13 + 4, uCyc: this.cyclones, uSpinDir: this.mirror };
+    const photo = yield* e.assets.upload('earth_weather.jpg', { srgb: false });
+    yield;
+    this.day = this.own(yield* e.assets.upload('earth_land.jpg'));
+    yield;
+    this.lights = this.own(yield* e.assets.upload('earth_night.jpg'));
+    yield;
+    const common = { uSeed: (this.seed % 19) * 1.13 + 4, uCyc: this.cyclones, uSpinDir: this.mirror, uGeo: this.geo, uPhoto: photo, uBase: this.day };
     const frame = { ...common, uC: this.centre, uX: this.axisX, uZ: this.axisZ };
     this.nearSize = 6144;
     this.landSize = 4096;
     this.farSize = 1024;
-    this.cloudMap = this.own(yield* bake2D(e, this.cloudNear, this.nearSize, this.nearSize, frame, { tile: 384, format: 'rgba8' }));
-    this.landMap = this.own(yield* bake2D(e, this.landNear, this.landSize, this.landSize, frame, { tile: 384 }));
-    this.cloudCube = this.own(yield* bakeCube(e, this.cloudFar, this.farSize, common, { tile: 256, format: 'rgba8' }));
-    this.landCube = this.own(yield* bakeCube(e, this.landFar, this.farSize, common, { tile: 256 }));
+    const texel = (size) => (2 * SPAN) / size;
+    this.cloudMap = this.own(yield* bake2D(e, this.cloudNear, this.nearSize, this.nearSize, { ...frame, uTexel: texel(this.nearSize) }, { tile: 384, format: 'rgba8' }));
+    this.landMap = this.own(yield* bake2D(e, this.landNear, this.landSize, this.landSize, { ...frame, uTexel: texel(this.landSize) }, { tile: 384 }));
+    this.cloudCube = this.own(yield* bakeCube(e, this.cloudFar, this.farSize, { ...common, uTexel: 1.571 / this.farSize }, { tile: 256, format: 'rgba8' }));
+    this.landCube = this.own(yield* bakeCube(e, this.landFar, this.farSize, { ...common, uTexel: 1.571 / this.farSize }, { tile: 256 }));
+    e.gl.deleteTexture(photo.tex);
     this.skyTex = yield* this.sky({ pole: normalize([0.66, 0.7, 0.28]), core: normalize([-0.2, 0.45, -0.87]), seed: 31 + this.seed });
   }
 
   view(u) {
     const m = this.mirror;
     /* slow through first contact, then let the day come */
-    const climb = u < 0.42 ? mix(2.1, 5.8, smooth(0.0, 0.42, u) * 0.6 + (u / 0.42) * 0.4) : mix(5.8, 19.5, glide((u - 0.42) / 0.58, 0.6));
+    const climb = u < 0.42 ? mix(4.3, 7.2, smooth(0.0, 0.42, u) * 0.6 + (u / 0.42) * 0.4) : mix(7.2, 14.6, glide((u - 0.42) / 0.58, 0.6));
     const orbit = (climb * Math.PI) / 180;
     const up = [0, Math.cos(orbit), -Math.sin(orbit)];
     const fwd = [0, -Math.sin(orbit), -Math.cos(orbit)];
@@ -581,7 +711,7 @@ export class Terra extends Scene {
       roll: m * mix(0.055, -0.015, glide(u)),
       fov: 46,
       sun: dirFrom(180 - m * 7, -23.4),
-      exposure: mix(2.7, 1.5, smooth(0.18, 0.45, u)) - 0.56 * smooth(0.48, 0.88, u),
+      exposure: mix(2.8, 1.78, smooth(0.18, 0.45, u)) - 0.26 * smooth(0.48, 0.88, u),
       bloom: 0.075,
       float: 0.0006,
     };
@@ -611,9 +741,18 @@ export class Terra extends Scene {
     const v = f.shot.view;
     return {
       uSun: v.sun,
+      uGeo: this.geo,
+      uDay: this.day,
+      uLights: this.lights,
       uDrift: f.shot.u * 52 * 0.000045,
       /* the eye lifts the first red sliver far above its true strength */
-      uSunVis: this.sunVisibility(v.pos, v.sun).map((c) => Math.pow(c, 0.55)),
+      /* while the sun still hugs the limb its light is reddened by the air it came through */
+      uSunVis: (() => {
+        const r = Math.hypot(...v.pos);
+        const height = Math.asin(clamp(dot(v.pos, v.sun) / r, -1, 1)) + Math.acos(1 / r);
+        const clear = smooth(0.012, 0.115, height);
+        return this.sunVisibility(v.pos, v.sun).map((c, i) => Math.pow(c, 0.55) * mix([1.16, 0.7, 0.4][i], [1.02, 0.99, 0.95][i], clear));
+      })(),
       uCloudNear: this.cloudMap,
       uLandNear: this.landMap,
       uCloudFar: this.cloudCube,
@@ -628,8 +767,9 @@ export class Terra extends Scene {
       uVeg: this.look.veg,
       uSea: this.look.sea,
       uSky: this.skyTex,
-      uSkyGain: 0.75,
-      uStarGain: 0.65,
+      /* once the sun is up the exposure that holds it cannot hold the stars */
+      uSkyGain: 0.7 * (1 - 0.88 * smooth(0.0, 0.2, this.sunVisibility(v.pos, v.sun)[1])),
+      uStarGain: 0.6 * (1 - 0.94 * smooth(0.0, 0.2, this.sunVisibility(v.pos, v.sun)[1])),
     };
   }
 }

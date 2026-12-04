@@ -1,6 +1,13 @@
 # Visual references
 
-Used only to judge realism by eye. Nothing in `web/` loads or samples them.
+Used to judge realism. Nothing in `web/` loads these files.
+
+From Version 3 on, some scenes are built from the same photographs that some of
+these references show, taken from the originals (see `web/assets/CREDITS.md`):
+the storm deep uses PIA21972 (reference 05), the nursery uses the Carina Cliffs
+(07), the ringed giant takes its band colours from PIA06193 (01) and its ring
+profile from PIA06175 (03), and Insignificance uses the Whirlpool image (09). In
+those shots a side-by-side comparison is not an independent test.
 
 | File | Source | Credit |
 |---|---|---|
