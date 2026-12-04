@@ -6,7 +6,9 @@ planet, ring, cloud, star and sound is made at run time.
 
 ## Watch it
 
-Needs Google Chrome and Python 3.
+Needs Python 3 and a desktop browser with WebGL2 (built and tested in Google
+Chrome) on a reasonably strong graphics card. There is nothing to install or
+build.
 
 | Goal | How |
 |---|---|
@@ -15,7 +17,21 @@ Needs Google Chrome and Python 3.
 | In a browser tab (click once for sound) | `python3 tools/serve.py`, then http://127.0.0.1:8102/ |
 
 `tour.sh` starts the local server by itself and stops it when the window closes.
-The server only listens on this computer.
+The server only listens on this computer. On Windows, run
+`python tools/serve.py` and open the address above.
+
+## Versions
+
+Each version is tagged and runs on its own.
+
+| Tag | What it is |
+|---|---|
+| `Version1_OneShot` | first complete build from a single brief; everything generated in code |
+| `Version2_Refined` | same strict rules; ring debris, planet surface, canyon, nebula motion and galaxy reworked after viewing |
+
+```bash
+git checkout Version2_Refined
+```
 
 ## Controls
 
@@ -68,10 +84,20 @@ shots/           captures from the review rounds (safe to delete)
 DESIGN.md        art direction
 ```
 
-Black hole paths are integrated through a Schwarzschild metric; the nebula is a
-256³ volume with baked starlight shadows and live erosion; cloud flow is
-advected on the GPU; ring and asteroid boulders are instanced and placed in the
-vertex shader.
+Black hole paths are integrated through a Schwarzschild metric. The nebula is a
+256³ volume with baked starlight shadows; its dust churns and its gas streams
+away from the key star as the shot runs.
+
+- **Boulders** are sculpted in code, placed one per cell of an endless field (so a
+  body never changes shape as the camera moves) and drawn after temporal
+  reconstruction at full resolution, multisampled, with a sun shadow map.
+- **The planet at first light** has weather and land baked at high resolution over
+  the ground the camera crosses. Clouds are marched as a layer with real tops, so
+  they and the mountains throw long shadows at the terminator.
+- **The canyon** is a ray-marched height field with stepped bedding, plus buttes
+  and fallen stones built as real geometry that shares its lighting and air.
+- **Galaxies** are a thin sheet met exactly where the ray crosses it, with detail
+  finer than the baked map, and star points drawn sharp on top.
 
 ### URL options
 
@@ -95,29 +121,34 @@ node tools/livetest.mjs
 node tools/perftest.mjs
 ```
 
-`review.sh` renders every shot beside its reference photograph; `sheet.sh`,
+`review.sh` renders every shot beside its reference photograph; `seq.mjs`
+records a moving sequence, `probe.mjs` renders one frame after running an
+expression in the page; `sheet.sh`,
 `shoot.mjs`, `bench.mjs` and `audiotest.mjs` do what their
 headers say.
 
 ## Performance
 
-Measured on the RX 9070 XT with headless Chrome at 2560×1440: all twelve shots
-held 60 fps in the live loop, eleven at full internal resolution and the canyon
-at 0.94. Internal resolution adapts when the frame budget is exceeded. On a
-display faster than 118 Hz the tour draws every second refresh (82 fps at
-165 Hz) and lowers resolution further in the canyon and nebula.
-
-Not measured: frame rate in a visible window (the test window reported itself
-hidden, and the 1440p monitor was disconnected).
+Measured on an RX 9070 XT with headless Chrome at 2560×1440, live loop with
+adaptive resolution: all twelve shots ran at about 60 fps (59 in the opening and
+First light). The canyon settled at 0.82 internal resolution and the nebula at
+0.9; the rest held 1.0. Two single stalls remain while the next world is
+prepared: about 80 to 100 ms during First light and 40 to 55 ms during the
+opening shot. On displays above 60 Hz the tour aims higher than 60 fps and
+lowers resolution further in heavy shots.
 
 ## Review rounds
 
-Three rounds against the references: an outside critic (Codex), a second
-independent critic (a separate Claude agent), then a self-review. What still
-looks weakest:
+Version1_OneShot had three rounds. The refinement that followed had two more,
+each by a separate critic given the renders beside the reference photographs:
+Codex, then a separate Claude agent that also compared against the previous
+stills. Fixes were made after each; the final state has not been re-scored.
 
-- Close over the gas giant, clouds read more like flowing marble than stacked,
-  shadowing cloud layers.
-- Ring boulders look like rock more than rough ice.
-- Canyon terrain repeats one scale of roughness in places.
-- Midway through the galaxy pull-back, the disc shows some directional smearing.
+What still looks weakest:
+
+- The gas giant (The storm deep) still reads like flowing marble up close. A
+  rebuild with cloud depth looked like desert terrain, so it was taken out.
+- First light is mostly dark for its first half.
+- The opening of Insignificance is sparse before the disc comes into view.
+- The red giant's surface reads as marbling more than convection.
+- The frozen moon ends on a largely dark disc.

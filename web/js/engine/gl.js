@@ -64,7 +64,7 @@ export class Program {
       const name = info.name.replace(/\[0\]$/, '');
       const loc = gl.getUniformLocation(this.handle, info.name);
       if (!loc) continue;
-      const sampler = [gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE].includes(info.type);
+      const sampler = [gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE, gl.SAMPLER_2D_SHADOW].includes(info.type);
       this.uniforms.set(name, { loc, type: info.type, unit: sampler ? unit++ : -1 });
     }
   }

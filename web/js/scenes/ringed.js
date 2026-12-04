@@ -64,7 +64,7 @@ void main() {
     float haze = 0.5 * exp(-pow((r - 3.1) / 0.75, 2.0)) + 0.3 * exp(-pow((r - 4.3) / 1.3, 2.0));
     float thick = min(0.012 / max(abs(d.y), 0.04), 1.0) * smoothstep(2.5, 2.9, r);
     float fwd = pow(saturate(dot(d, uSun)), 9.0);
-    col += vec3(0.36, 0.34, 0.62) * haze * thick * fwd * planetShadow(q) * (0.8 + 0.4 * noise(vec3(r * 11.0, 2.0, 5.0))) * 0.05;
+    col += vec3(0.36, 0.36, 0.66) * haze * thick * (fwd + 0.12 * pow(saturate(dot(d, uSun)), 3.0)) * planetShadow(q) * (0.8 + 0.4 * noise(vec3(r * 11.0, 2.0, 5.0))) * 0.105;
   }
   /* glare belongs to the eye, so it sits over everything */
   float glare = 0.8 * exp(-ang / 0.0055) + 0.065 * exp(-ang / 0.028) + 0.005 * exp(-ang / 0.13) + 0.0005 * exp(-ang / 0.6);
@@ -139,7 +139,7 @@ export class Ringed extends Scene {
       fov: 33,
       sun: dirFrom(m * mix(165, 68, smooth(0.0, 0.9, u)), mix(7, 21, g)),
       sunColor: [1.0, 0.95, 0.88],
-      exposure: mix(0.55, 1.15, smooth(0.0, 0.45, u)) + 0.15 * smooth(0.7, 1, u),
+      exposure: mix(0.9, 1.15, smooth(0.0, 0.45, u)) + 0.15 * smooth(0.7, 1, u),
       moon: [3.6 * m, -0.05, 1.4 - 1.2 * g, 0.065],
     };
   }
@@ -163,7 +163,7 @@ export class Ringed extends Scene {
       uHaze: this.palette === 'glacier' ? [0.7, 0.95, 1.1] : [1.25, 0.95, 0.66],
       uMoon: v.moon,
       uSky: this.skyTex,
-      uSkyGain: this.style === 'dawn' ? 1.0 : 0.22,
+      uSkyGain: this.style === 'dawn' ? 0.58 : 0.2,
       uStarGain: 1.0,
     };
   }

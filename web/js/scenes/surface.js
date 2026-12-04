@@ -2,7 +2,9 @@
 import { HEAD, NOISE, GNOISE, VIEW, SKY } from '../engine/glsl.js';
 import { bake2D } from '../engine/bake.js';
 import { Scene } from './base.js';
-import { dirFrom, add, normalize, glide, mix, smooth, rng } from '../engine/math.js';
+import { dirFrom, add, cross, normalize, glide, mix, smooth, rng } from '../engine/math.js';
+import { drawFullscreen } from '../engine/gl.js';
+import { Formations, SHADOW_EXTENT, DEPTH_NEAR } from './formations.js';
 
 const SIZE = 56.0;
 
@@ -62,22 +64,17 @@ void main() {
   /* blown sand settles smooth in sheltered ground */
   float drift = smoothstep(0.02, 0.3, f2(p * 0.75 + w * 0.3 + 71.0, 4)) * (1.0 - rise * 0.7);
   h = mix(h, bed + (h - bed) * 0.86 + (f2(p * 0.9, 3) - 0.1) * 0.06, drift * 0.55 * saturate(wall));
-  /* stacks of rock standing close beside the path, for the camera to slip past */
-  for (int i = 0; i < 4; i++) {
-    vec4 at = i == 0 ? vec4(-1.35, 5.6, 0.36, 2.25) : i == 1 ? vec4(-1.05, 5.0, 0.2, 1.55) : i == 2 ? vec4(1.75, 2.1, 0.42, 1.95) : vec4(-2.0, -2.4, 0.6, 2.4);
-    vec2 c0 = vec2(pathX(at.y) + at.x, at.y);
-    float dd = length((p - c0) * vec2(1.25, 0.82)) / (at.z * 1.7) + f2(p * 2.1, 5) * 1.05 + f2(p * 6.0, 3) * 0.3;
-    float rise_ = 1.0 - smoothstep(0.2, 1.4, dd);
-    float stack = at.w * 0.82 * pow(max(rise_, 0.0), 1.15) * (0.8 + 0.55 * mountains(p * 1.9 + 4.0));
-    stack = mix(stack, terrace(stack + f2(p * 2.0, 3) * 0.3, 0.37), 0.3) - 0.05 + (mountains(p * 3.1) - 0.5) * 0.2 * smoothstep(0.05, 0.5, stack);
-    h = max(h, stack);
-  }
   h += f2(p * 7.0, 4) * 0.014;
   fragColor = vec4(h, saturate(wall), f2(p * 2.4 + w, 6), rise);
 }`;
 
-const FS = `${HEAD}${NOISE}${VIEW}${SKY}
+/* lighting, air and terrain code shared by the ground and the standing rock */
+const COMMON = `${HEAD}${NOISE}${VIEW}
+precision highp sampler2DShadow;
 uniform sampler2D uHeight;
+uniform sampler2DShadow uForm;
+uniform mat3 uLight;
+uniform vec3 uCenter;
 uniform vec3 uSun;
 uniform vec3 uSun2;
 uniform vec3 uSunA;
@@ -88,12 +85,13 @@ uniform vec3 uDust;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform vec3 uShade;
-uniform vec4 uOrb;
-uniform vec3 uOrbTint;
+const float EXTENT = ${SHADOW_EXTENT.toFixed(1)};
+const float DEPTH_NEAR = ${DEPTH_NEAR};
 const float SIZE = ${SIZE.toFixed(1)};
 const float TOPH = 3.9;
 
 vec4 mapAt(vec2 p, float lod) { return textureLod(uHeight, p / SIZE + 0.5, lod); }
+float sheltered(vec2 p);
 float detail(vec2 p, float foot) {
   float s = 0.0;
   float k = 1.0 - smoothstep(0.2, 0.6, foot * 9.0);
@@ -106,41 +104,80 @@ float detail(vec2 p, float foot) {
 }
 float heightAt(vec2 p, float foot) {
   float lod = max(log2(foot * 4096.0 / SIZE), 0.0);
-  return mapAt(p, lod).r + detail(p, foot);
+  return mapAt(p, lod).r + detail(p, foot) * (1.0 - 0.75 * sheltered(p));
 }
-float march(vec3 o, vec3 d) {
-  float t = 0.02;
-  if (o.y > TOPH) { if (d.y >= 0.0) return -1.0; t = (TOPH - o.y) / d.y; }
-  float prevT = t, prevH = 1.0;
-  int steps = int(200.0 + 110.0 * uQuality);
-  for (int i = 0; i < steps; i++) {
-    vec3 p = o + d * t;
-    float foot = uPix * t;
-    float h = p.y - heightAt(p.xz, foot);
-    if (h < foot * 0.5) {
-      if (h < 0.0) t = mix(prevT, t, prevH / (prevH - h));
-      return t;
-    }
-    if (p.y > TOPH && d.y > 0.0) return -1.0;
-    prevT = t; prevH = h;
-    t += max(h * 0.29, foot * 1.05 + 0.0015);
-    if (t > 46.0) return -1.0;
-  }
-  return t;
+/*
+ * Sedimentary rock does not weather evenly: every bed juts or recedes by its own
+ * amount, and joints split it into blocks. Shifting the ground sideways by
+ * height turns smooth, stretched slopes into stepped, broken cliffs.
+ */
+/* hollows where blown sand has settled and buried the broken rock */
+float sheltered(vec2 p) { return smoothstep(0.04, 0.34, noise(vec3(p * 0.85, 71.0)) + noise(vec3(p * 2.1, 13.0)) * 0.35); }
+vec2 bedding(vec3 p) {
+  float layer = p.y * 14.0 + noise(vec3(p.xz * 1.3, 3.0)) * 0.9;
+  float bed = floor(layer), f = layer - bed;
+  float hold = smoothstep(0.0, 0.16, f) * (1.0 - smoothstep(0.84, 1.0, f));
+  vec2 shift = noise3(vec3(p.xz * 2.7, bed * 5.3)).xy;
+  vec2 joint = noise3(vec3(p.xz * 8.5, bed * 0.37 + 11.0)).xy;
+  joint = sign(joint) * sqrt(abs(joint));
+  return (shift * hold * 0.105 + joint * (0.014 + 0.012 * hold)) * (1.0 - 0.88 * sheltered(p.xz));
 }
-float shadowRay(vec3 p, vec3 s) {
+/* signed height above the broken ground */
+float above(vec3 p, float foot) {
+  /* well clear of the ground the baked height alone is enough, and far cheaper */
+  float base = p.y - mapAt(p.xz, max(log2(foot * 4096.0 / SIZE), 0.0)).r;
+  if (base > 0.3) return base - 0.12;
+  float h = p.y - heightAt(p.xz, foot);
+  float near = 1.0 - smoothstep(0.018, 0.045, foot);
+  if (near <= 0.0) return h;
+  return p.y - heightAt(p.xz + bedding(p) * near, foot);
+}
+vec3 strata(vec3 p, float vary, float foot) {
+  float layer = p.y * 14.0 + noise(vec3(p.xz * 1.3, 3.0)) * 0.9;
+  float bed = floor(layer);
+  float tone = hash13(vec3(bed, 7.0, 3.0));
+  float fine = fbm(vec3(layer * 1.9 + vary * 2.0, 0.5, vary), 4);
+  vec3 rock = mix(uRockA, uRockB, saturate(tone * 0.9 - 0.05 + fine * 1.5));
+  rock = mix(rock, rock * vec3(1.35, 1.25, 1.12), step(0.84, tone));
+  rock *= 0.72 + 0.62 * saturate(0.5 + vary * 1.3 + fbm(p * 14.0, 3) * 0.75);
+  /* the dark seam where one bed ends and the next begins */
+  float f = layer - bed;
+  rock *= 1.0 - 0.45 * (1.0 - smoothstep(0.0, 0.1 + foot * 14.0, f)) * (1.0 - smoothstep(0.02, 0.06, foot));
+  return rock;
+}
+/* the hardware depth the rasterised rock will compare against */
+float depthOf(vec3 d, float t) { return saturate(1.0 - DEPTH_NEAR / max(-dot(uCamRot[2], d) * t, DEPTH_NEAR)); }
+float formTap(vec3 p) {
+  vec3 q = transpose(uLight) * (p - uCenter);
+  vec3 c = vec3(q.xy / EXTENT, -q.z / (EXTENT * 3.0)) * 0.5 + 0.5;
+  if (any(lessThan(c.xy, vec2(0.002))) || any(greaterThan(c.xy, vec2(0.998)))) return 1.0;
+  return texture(uForm, vec3(c.xy, c.z - 0.00035));
+}
+/* sunlight left after the standing rock */
+float formShadow(vec3 p) {
+  vec3 q = transpose(uLight) * (p - uCenter);
+  vec3 c = vec3(q.xy / EXTENT, -q.z / (EXTENT * 3.0)) * 0.5 + 0.5;
+  if (any(lessThan(c.xy, vec2(0.002))) || any(greaterThan(c.xy, vec2(0.998)))) return 1.0;
+  vec2 tx = vec2(1.2 / float(textureSize(uForm, 0).x));
+  float z = c.z - 0.00035;
+  return (texture(uForm, vec3(c.xy + tx * vec2(1.0, 0.4), z)) + texture(uForm, vec3(c.xy + tx * vec2(-0.4, 1.0), z))
+    + texture(uForm, vec3(c.xy + tx * vec2(-1.0, -0.4), z)) + texture(uForm, vec3(c.xy + tx * vec2(0.4, -1.0), z))) * 0.25;
+}
+float shadowSteps(vec3 p, vec3 s, int count, float growth) {
   float res = 1.0, t = 0.012 + 0.012 * jitterNoise();
-  for (int i = 0; i < 44; i++) {
+  for (int i = 0; i < count; i++) {
     vec3 q = p + s * t;
     if (q.y > TOPH) break;
-    float h = q.y - heightAt(q.xz, 0.004 + t * 0.006);
+    /* fine grain only matters to shadows close to what casts them */
+    float h = q.y - (t < 0.22 ? heightAt(q.xz, 0.004 + t * 0.006) : mapAt(q.xz, log2((0.004 + t * 0.006) * 4096.0 / SIZE)).r);
     res = min(res, h / (t * 0.022));
     if (res < 0.0) return 0.0;
-    t += max(h * 0.5, 0.014 + t * 0.06);
+    t += max(h * 0.5, 0.014 + t * growth);
     if (t > 22.0) break;
   }
   return smoothstep(0.0, 1.0, res);
 }
+float shadowRay(vec3 p, vec3 s) { return shadowSteps(p, s, 30, 0.095); }
 /* tight = 1 for the open sky; haze in front of ground has no sharp aureole */
 vec3 skyBase(vec3 d, float tight) {
   float up = max(d.y, 0.0);
@@ -152,6 +189,65 @@ vec3 skyBase(vec3 d, float tight) {
   col += uSunA * (pow(a, 6.0) * 0.14 * low + pow(a, 48.0) * mix(0.07, 0.2, tight) + pow(a, 600.0) * 0.55 * tight);
   col += uSunB * (pow(b, 24.0) * 0.035 + pow(b, 500.0) * 0.18 * tight);
   return col;
+}
+/* air: thin everywhere, with mist pooled in the canyon and the low sun raking through it */
+vec3 airFog(vec3 col, vec3 o, vec3 d, float t) {
+  vec3 airCol = skyBase(normalize(vec3(d.x, max(d.y, 0.012), d.z)), 0.0);
+  airCol = mix(airCol, uShade * 0.42, (1.0 - pow(saturate(dot(d, uSun)), 3.0)) * 0.72);
+  float thin = 1.0 - exp(-t * 0.024);
+  float k = 6.5;
+  float dy = abs(d.y) < 1e-3 ? 1e-3 : d.y;
+  float mist = 0.85 * exp(-k * max(o.y, 0.0)) * (1.0 - exp(-k * dy * t)) / (k * dy);
+  mist *= 0.6 + 0.8 * saturate(0.5 + noise(vec3((o.xz + d.xz * min(t, 9.0) * 0.7) * 0.8, uTime * 0.012)));
+  float fog = saturate(1.0 - (1.0 - thin) * exp(-max(mist, 0.0)));
+  col = mix(col, airCol * 0.93, fog);
+  float reach = min(t, 11.0);
+  const int N = 6;
+  float j = jitterNoise();
+  float shaft = 0.0;
+  for (int i = 0; i < N; i++) {
+    float f = (float(i) + j) / float(N);
+    float s = reach * f * f;
+    vec3 q = o + d * s;
+    float dens = exp(-max(q.y - 0.1, 0.0) * 2.6) * 0.16 + exp(-max(q.y, 0.0) * 0.7) * 0.012;
+    float lit = formTap(q);
+    float w = 0.3;
+    for (int m = 0; m < 2; m++) {
+      vec3 r = q + uSun * w;
+      lit *= smoothstep(-0.03, 0.05, r.y - mapAt(r.xz, 2.0).r);
+      w *= 4.2;
+    }
+    shaft += lit * dens * reach * 2.0 * f / float(N);
+  }
+  float g = dot(d, uSun);
+  col += uSunA * shaft * (0.045 + 0.5 * pow(saturate(g), 7.0)) * 0.62;
+  return col;
+}
+`;
+
+const FS = `${COMMON}${SKY}
+uniform vec4 uOrb;
+uniform vec3 uOrbTint;
+float march(vec3 o, vec3 d) {
+  float t = 0.02;
+  if (o.y > TOPH) { if (d.y >= 0.0) return -1.0; t = (TOPH - o.y) / d.y; }
+  float prevT = t, prevH = 1.0;
+  int steps = int(170.0 + 90.0 * uQuality);
+  for (int i = 0; i < steps; i++) {
+    vec3 p = o + d * t;
+    float foot = uPix * t;
+    float h = above(p, foot);
+    if (h < foot * 0.5) {
+      if (h < 0.0) t = mix(prevT, t, prevH / (prevH - h));
+      return t;
+    }
+    if (p.y > TOPH && d.y > 0.0) return -1.0;
+    prevT = t; prevH = h;
+    /* strides lengthen with distance, where the beds are too small to overhang visibly */
+    t += max(h * (0.27 + 0.16 * smoothstep(2.0, 14.0, t)), foot * 1.15 + 0.0016);
+    if (t > 46.0) return -1.0;
+  }
+  return t;
 }
 vec3 sky(vec3 d) {
   vec3 col = skyBase(d, 1.0);
@@ -174,7 +270,7 @@ vec3 sky(vec3 d) {
     vec3 body = albedo * uSunA * lit * 0.46 * (0.5 + 0.5 * sqrt(1.0 - r2));
     body += uZenith * 0.25 * pow(r2, 4.0);
     float veil = 0.18 + 0.72 * thin * thin;
-    col = mix(col, skyBase(d, 1.0) * 0.88 + body * veil, edge);
+    col = mix(col, skyBase(d, 1.0) + body * veil, edge);
   }
   /* high ice streaks catching the first light */
   if (d.y > 0.0) {
@@ -202,8 +298,9 @@ void main() {
     vec3 p = o + d * t;
     float foot = uPix * t;
     float e = max(foot * 0.9, 0.0016);
-    float h = heightAt(p.xz, foot);
-    vec3 n = normalize(vec3(h - heightAt(p.xz + vec2(e, 0.0), foot), e, h - heightAt(p.xz + vec2(0.0, e), foot)));
+    float h = above(p, foot);
+    vec3 n = normalize(vec3(above(p + vec3(e, 0.0, 0.0), foot) - h, above(p + vec3(0.0, e, 0.0), foot) - h, above(p + vec3(0.0, 0.0, e), foot) - h));
+    h = p.y;
     vec4 m = mapAt(p.xz, max(log2(foot * 4096.0 / SIZE), 0.0));
     vec3 grain = noise3(p * 53.0) * (1.0 - smoothstep(0.2, 0.6, foot * 53.0)) * 0.22
       + noise3(p * 211.0) * (1.0 - smoothstep(0.2, 0.6, foot * 211.0)) * 0.2;
@@ -213,19 +310,17 @@ void main() {
     float ledge = noise(vec3(p.x * 7.0, p.y * 38.0, p.z * 7.0)) * (1.0 - smoothstep(0.2, 0.6, foot * 38.0));
     vec3 crack = noise3(p * 19.0 + 7.0) * (1.0 - smoothstep(0.2, 0.6, foot * 19.0));
     n = normalize(n + grain * (1.0 - flatness * 0.7 + steep * 0.8) + (crack * 0.55 + vec3(0.0, ledge * 0.9, 0.0)) * steep);
-    float layer = p.y * 15.0 + m.b * 3.4 + noise(p * 2.1) * 0.8;
-    float stripes = fbm(vec3(layer, 0.5, m.b * 0.6), 4);
-    vec3 rock = mix(uRockA, uRockB, smoothstep(-0.22, 0.26, stripes));
-    rock *= 0.72 + 0.65 * saturate(0.5 + m.b * 1.3 + fbm(p * 14.0, 3) * 0.7);
+    vec3 rock = strata(p, m.b, foot);
     float dust = flatness * smoothstep(-0.2, 0.15, m.b + fbm(p * 5.0, 3) * 0.4 + 0.1);
     float pebble = saturate(1.0 - worley(p * 31.0 + noise3(p * 17.0) * 0.5) * 2.4) * (1.0 - smoothstep(0.2, 0.6, foot * 31.0));
     dust *= 1.0 - pebble * 0.7;
+    dust = max(dust, sheltered(p.xz) * smoothstep(0.62, 0.92, n.y));
     vec3 albedo = mix(rock, uDust, dust);
     float ripple = noise(vec3(p.x * 38.0 + fbm(p * 2.6, 3) * 22.0, p.z * 7.0, 1.0));
     albedo *= 1.0 + ripple * 0.17 * dust * (1.0 - smoothstep(0.2, 0.6, foot * 38.0));
     float s1 = max(dot(n, uSun), 0.0), s2 = max(dot(n, uSun2), 0.0);
-    float v1 = s1 > 0.0 ? shadowRay(p + n * 0.004, uSun) : 0.0;
-    float v2 = s2 > 0.0 ? shadowRay(p + n * 0.004, uSun2) : 0.0;
+    float v1 = s1 > 0.0 ? shadowRay(p + n * 0.004, uSun) * formShadow(p + n * 0.006) : 0.0;
+    float v2 = s2 > 0.0 ? shadowSteps(p + n * 0.004, uSun2, 20, 0.16) : 0.0;
     float ao = saturate(0.35 + (h - mapAt(p.xz, 6.0).r) * 2.4 + 0.35);
     col = albedo * (uSunA * s1 * v1 * 3.3 + uSunB * s2 * v2 * 2.0);
     /* shadows are lit by the cold dome overhead, only sun-facing rock by the warm horizon */
@@ -233,25 +328,17 @@ void main() {
     col += uShade * 0.016 * ao;
     col += albedo * uDust * uSunA * saturate(-n.y * 0.5 + 0.5) * 0.12 * ao;
     depth = t;
-    /* air: thin everywhere, with mist pooled in the canyon */
-    vec3 airCol = skyBase(normalize(vec3(d.x, max(d.y, 0.012), d.z)), 0.0);
-    airCol = mix(airCol, uShade * 0.42, (1.0 - pow(saturate(dot(d, uSun)), 3.0)) * 0.72);
-    float thin = 1.0 - exp(-t * 0.024);
-    float k = 6.5;
-    float dy = abs(d.y) < 1e-3 ? 1e-3 : d.y;
-    float mist = 0.85 * exp(-k * max(o.y, 0.0)) * (1.0 - exp(-k * dy * t)) / (k * dy);
-    mist *= 0.6 + 0.8 * saturate(0.5 + noise(vec3((o.xz + d.xz * min(t, 9.0) * 0.7) * 0.8, uTime * 0.03)));
-    float fog = saturate(1.0 - (1.0 - thin) * exp(-max(mist, 0.0)));
-    col = mix(col, airCol * 0.93, fog);
+    col = airFog(col, o, d, t);
   }
   fragColor = vec4(col, depth);
+  gl_FragDepth = t < 0.0 ? 1.0 : depthOf(d, t);
 }`;
 
 const LOOKS = [
-  { rockA: [0.12, 0.052, 0.032], rockB: [0.33, 0.17, 0.09], dust: [0.36, 0.2, 0.11], zenith: [0.0045, 0.013, 0.042], shade: [0.048, 0.07, 0.135], horizon: [0.2, 0.095, 0.075], sunA: [1.6, 0.72, 0.3], sunB: [0.8, 0.9, 1.15], orb: [0.5, 0.42, 0.4] },
-  { rockA: [0.04, 0.042, 0.06], rockB: [0.17, 0.15, 0.17], dust: [0.2, 0.17, 0.17], zenith: [0.003, 0.012, 0.034], shade: [0.04, 0.085, 0.12], horizon: [0.06, 0.12, 0.15], sunA: [1.5, 0.85, 0.52], sunB: [0.55, 0.75, 1.35], orb: [0.32, 0.46, 0.55] },
-  { rockA: [0.09, 0.075, 0.05], rockB: [0.27, 0.22, 0.13], dust: [0.33, 0.27, 0.17], zenith: [0.008, 0.015, 0.04], shade: [0.055, 0.075, 0.12], horizon: [0.2, 0.14, 0.07], sunA: [1.65, 1.0, 0.42], sunB: [1.2, 0.55, 0.4], orb: [0.55, 0.45, 0.3] },
-  { rockA: [0.08, 0.035, 0.04], rockB: [0.2, 0.1, 0.1], dust: [0.25, 0.13, 0.11], zenith: [0.007, 0.006, 0.032], shade: [0.06, 0.055, 0.14], horizon: [0.14, 0.05, 0.1], sunA: [1.55, 0.5, 0.35], sunB: [0.75, 0.85, 1.25], orb: [0.45, 0.35, 0.55] },
+  { rockA: [0.12, 0.052, 0.032], rockB: [0.33, 0.17, 0.09], dust: [0.36, 0.2, 0.11], zenith: [0.0045, 0.013, 0.042], shade: [0.0586, 0.0854, 0.1647], horizon: [0.2, 0.095, 0.075], sunA: [1.55, 0.8, 0.42], sunB: [0.8, 0.9, 1.15], orb: [0.5, 0.42, 0.4] },
+  { rockA: [0.04, 0.042, 0.06], rockB: [0.17, 0.15, 0.17], dust: [0.2, 0.17, 0.17], zenith: [0.003, 0.012, 0.034], shade: [0.0488, 0.1037, 0.1464], horizon: [0.06, 0.12, 0.15], sunA: [1.5, 0.85, 0.52], sunB: [0.55, 0.75, 1.35], orb: [0.32, 0.46, 0.55] },
+  { rockA: [0.09, 0.075, 0.05], rockB: [0.27, 0.22, 0.13], dust: [0.33, 0.27, 0.17], zenith: [0.008, 0.015, 0.04], shade: [0.0671, 0.0915, 0.1464], horizon: [0.2, 0.14, 0.07], sunA: [1.65, 1.0, 0.42], sunB: [1.2, 0.55, 0.4], orb: [0.55, 0.45, 0.3] },
+  { rockA: [0.08, 0.035, 0.04], rockB: [0.2, 0.1, 0.1], dust: [0.25, 0.13, 0.11], zenith: [0.007, 0.006, 0.032], shade: [0.0732, 0.0671, 0.1708], horizon: [0.14, 0.05, 0.1], sunA: [1.55, 0.5, 0.35], sunB: [0.75, 0.85, 1.25], orb: [0.45, 0.35, 0.55] },
 ];
 
 const pathX = (z) => 1.7 * Math.sin(z * 0.21) + 0.75 * Math.sin(z * 0.53 + 1.0);
@@ -271,6 +358,75 @@ export class Surface extends Scene {
     const n = 4096;
     this.height = this.own(yield* bake2D(e, this.heightProgram, n, n, { uSeed: 2.5 + (this.seed % 13) * 1.31 }, { tile: 256, wrap: 'mirror' }));
     this.skyTex = yield* this.sky({ pole: normalize([0.62, 0.6, -0.5]), core: normalize([-0.5, 0.75, -0.43]), seed: 51 + this.seed });
+    const ground = yield* this.heights(2);
+    yield;
+    /* [offset from the canyon's course, z, footprint radius, foot, summit] */
+    const list = [
+      [-1.86, 5.55, 0.34, 0.05, 2.3],
+      [-1.02, 4.45, 0.13, 0.0, 1.38],
+      [1.85, 2.0, 0.46, 0.0, 2.18],
+      [-2.35, -2.5, 0.68, 0.0, 2.75],
+      [4.4, -6.4, 1.15, 0.3, 2.7],
+      [-5.6, -8.5, 1.5, 0.3, 3.15],
+      [2.5, -11.5, 0.75, 0.2, 2.45],
+    ].map(([off, z, radius, base, top]) => ({ x: pathX(z) + off, z, radius, base, top }));
+    this.rock = yield* Formations.build(e, { seed: this.seed + 5, common: COMMON, list, ground });
+  }
+
+  /** The baked height field read back, so loose boulders can rest on it. */
+  *heights(level) {
+    const { gl } = this.e;
+    const n = 4096 >> level;
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.height.tex, level);
+    const px = new Float32Array(n * n * 4);
+    /* copy through a buffer and wait a few frames, so the card is never stalled */
+    const pack = gl.createBuffer();
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+    gl.bufferData(gl.PIXEL_PACK_BUFFER, px.byteLength, gl.STREAM_READ);
+    gl.readPixels(0, 0, n, n, gl.RGBA, gl.FLOAT, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteFramebuffer(fbo);
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    for (let i = 0; i < 40 && gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED; i++) yield;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.deleteBuffer(pack);
+    gl.deleteSync(sync);
+    return (x, z) => {
+      const i = Math.min(n - 1, Math.max(0, Math.floor((x / SIZE + 0.5) * n)));
+      const j = Math.min(n - 1, Math.max(0, Math.floor((z / SIZE + 0.5) * n)));
+      return px[(j * n + i) * 4];
+    };
+  }
+
+  render(f) {
+    const { gl } = this.e;
+    const base = this.uniforms(f);
+    const sun = base.uSun;
+    const right = normalize(cross(sun, [0, 1, 0]));
+    const light = [...right, ...cross(right, sun), ...sun];
+    const center = [0, 1, 0];
+    this.rock.castShadows(light, center);
+    const all = { ...f.uniforms, ...base, uLight: this.rock.last, uCenter: center, uForm: this.rock.map };
+    f.target.bind(f.iw, f.ih);
+    /* the ground writes its distance, so the standing rock can be set into it */
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.depthFunc(gl.ALWAYS);
+    this.main.use(all);
+    drawFullscreen(gl);
+    gl.depthFunc(gl.LESS);
+    this.rock.draw(all);
+    gl.disable(gl.DEPTH_TEST);
+  }
+
+  dispose() {
+    super.dispose();
+    this.rock?.dispose();
   }
 
   view(u) {
@@ -287,7 +443,7 @@ export class Surface extends Scene {
       look: add(pos, dirFrom(az, el)),
       roll: m * mix(-0.03, 0.012, g),
       fov: 50,
-      sun: dirFrom(180 - m * 17, mix(1.2, 8.2, g)),
+      sun: dirFrom(180 - m * 17, mix(3.2, 10.0, g)),
       sun2: dirFrom(180 - m * 4, mix(7.0, 15.5, g)),
       exposure: mix(1.35, 1.0, smooth(0.0, 0.6, u)),
       bloom: 0.06,

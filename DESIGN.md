@@ -46,3 +46,6 @@ discovery is its own fragment-shader world in its own units; heavy structure
 (cloud flow, terrain, dust volumes, galaxy arms) is generated once on the GPU,
 then ray traced live. Temporal reconstruction upsamples an internal resolution
 that adapts to hold the frame rate.
+
+Solid things that move or must stay crisp (ring boulders, galaxy stars) are
+drawn after temporal reconstruction so they never smear.

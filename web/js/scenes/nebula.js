@@ -124,12 +124,15 @@ uniform vec3 uBackA;
 uniform vec3 uBackB;
 uniform vec4 uStars[14];
 uniform vec3 uStarCol[14];
+/* seconds into this passage: the weather of the cloud runs on it */
+uniform float uFlowT;
 const vec3 EXT = vec3(${EXT.join(', ')});
 const vec3 L1 = vec3(${L1.join(', ')});
 const vec3 L3 = vec3(${L3.join(', ')});
 
 vec3 backdrop(vec3 d) {
   vec3 m = vec3(d.x * uMirror, d.y, d.z);
+  m += vec3(0.0, -0.0011, 0.0006) * uFlowT;
   vec3 w = vec3(fbm(m * 3.0, 4), fbm(m * 3.0 + 11.0, 4), fbm(m * 3.0 + 23.0, 4));
   float cloud = saturate(0.5 + 1.15 * fbm(m * 2.4 + w * 1.9, 6));
   float wisp = pow(saturate(1.0 - abs(fbm(m * 5.0 + w * 2.8 + 5.0, 6)) * 2.5), 4.0);
@@ -166,18 +169,32 @@ void main() {
     for (int i = 0; i < steps; i++) {
       if (t > t1 || trans < 0.018) break;
       vec3 p = mo + md * t;
-      vec4 s = textureLod(uVol, p / EXT * 0.5 + 0.5, 0.0);
+      /* the whole cloud churns: slow eddies fold its surfaces over one another */
+      vec3 eddy = noise3(p * 1.9 + vec3(0.0, -uFlowT * 0.021, uFlowT * 0.012)) * 0.034
+        + noise3(p * 5.3 + vec3(uFlowT * 0.034, -uFlowT * 0.05, 7.0)) * 0.012;
+      vec4 s = textureLod(uVol, (p + eddy) / EXT * 0.5 + 0.5, 0.0);
       float stepLen = base * (1.0 + t * 0.24);
       for (int k = 0; k < 14; k++) if (starV[k] < 0.0 && t >= starT[k]) starV[k] = trans;
       if (s.r + s.g < 0.005) { t += stepLen * 3.1; continue; }
       float foot = uPix * t;
+      /* starlight boils gas off every face it touches, and its wind carries it downstream */
+      vec3 downwind = normalize(p - L1);
+      vec3 boil = p - downwind * uFlowT * 0.0085 + eddy * 1.6;
       /* live erosion: crumbs and threads finer than a voxel */
-      float n1 = fbmLod(p * 17.0, foot * 17.0, s.r > 0.004 ? 4 : 2, 0.62);
+      float n1 = fbmLod(boil * 17.0, foot * 17.0, s.r > 0.004 ? 4 : 2, 0.62);
       float edge = 1.0 - smoothstep(0.25, 0.85, s.r);
       float dust = saturate(s.r + (n1 * 0.62 - 0.02) * smoothstep(0.06, 0.3, s.r) * edge);
       dust *= dust * (3.0 - 2.0 * dust);
       float gas = max(s.g * (1.0 + n1 * 0.22), 0.0);
-      float sigma = dust * 30.0 + gas * 0.55;
+      if (gas > 0.003) {
+        /* streamers lifting off the lit crests, drawn out along the wind and moving fastest */
+        vec3 w = p - downwind * uFlowT * 0.034 + eddy * 2.5;
+        w -= downwind * dot(w, downwind) * 0.72;
+        float stream = noise(w * 13.0) + noise(w * 29.0 + 5.0) * 0.5;
+        gas *= max(1.0 + stream * 1.25 * (1.0 - smoothstep(0.1, 0.4, s.r)), 0.1);
+      }
+      /* denser hearts, so the towers keep dark cores behind their burning skins */
+      float sigma = dust * (30.0 + 14.0 * smoothstep(0.45, 0.9, s.r)) + gas * 0.55;
 
       vec3 toL = L1 - p;
       float r1 = dot(toL, toL);
@@ -197,6 +214,9 @@ void main() {
       float front = smoothstep(0.015, 0.12, s.r + n1 * 0.12 * smoothstep(0.0, 0.07, s.r)) * (1.0 - smoothstep(0.16, 0.55, s.r)) * smoothstep(0.003, 0.03, s.r);
       float crisp = saturate(0.55 + noise(p * 9.0 + n1 * 2.0) * 1.3);
       vec3 emit = uRim * front * key * s.b * s.b * 19.0 * crisp * crisp;
+      /* the thinnest outermost skin, facing the star, burns as a fine bright edge */
+      float hair = smoothstep(0.015, 0.05, s.r + n1 * 0.05) * (1.0 - smoothstep(0.07, 0.17, s.r + n1 * 0.08));
+      emit += mix(uRim, vec3(1.0, 0.9, 0.78), 0.5) * hair * face * key * s.b * s.b * 26.0;
       emit += uRim * front * inner * 2.4;
       float ion = saturate(key * 1.35);
       emit += mix(uGasFar, uGasNear, ion) * gas * (0.12 + 2.2 * key + 0.25 * inner);
@@ -315,7 +335,7 @@ export class Nebula extends Scene {
     };
   }
 
-  uniforms() {
+  uniforms(f) {
     const l = this.look;
     const stars = new Float32Array(this.stars);
     return {
@@ -331,6 +351,7 @@ export class Nebula extends Scene {
       uBackB: l.backB,
       uStars: stars,
       uStarCol: this.starCol,
+      uFlowT: f.shot.u * 56,
       uSky: this.skyTex,
       uSkyGain: 0.5,
       uStarGain: 1.05,

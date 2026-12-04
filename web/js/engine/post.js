@@ -65,7 +65,7 @@ void main() {
   vec3 q = transpose(uPrevRot) * rel;
   vec2 puv = (q.xy / max(-q.z, 1e-6) / uPrevTanHalf * uORes.y + uORes) / (2.0 * uORes);
   if (uReset > 0.5 || q.z >= 0.0 || any(lessThan(puv, vec2(0.0))) || any(greaterThan(puv, vec2(1.0)))) {
-    fragColor = vec4(unsquash(cur), 1.0);
+    fragColor = vec4(unsquash(cur), depth);
     return;
   }
   float motion = length((puv - uv) * uORes);
@@ -80,8 +80,13 @@ void main() {
   float up = uORes.y / uIRes.y;
   float confidence = exp(-nearest * up * up * 1.2);
   float alpha = mix(0.035, 0.13, confidence) + saturate(motion / 40.0) * 0.12;
-  fragColor = vec4(unsquash(mix(fromY(h), cur, alpha)), 1.0);
+  /* alpha keeps the view distance, for passes drawn over the finished frame */
+  fragColor = vec4(unsquash(mix(fromY(h), cur, alpha)), depth);
 }`;
+
+const COPY_FS = `${HEAD}
+uniform sampler2D uSrc;
+void main() { fragColor = texelFetch(uSrc, ivec2(gl_FragCoord.xy), 0); }`;
 
 const DOWN_FS = `${HEAD}
 uniform sampler2D uSrc;
@@ -132,6 +137,7 @@ uniform float uSaturation;
 uniform float uContrast;
 uniform float uVignette;
 uniform float uFrame;
+uniform float uSharpen;
 const mat3 IN = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
 const mat3 OUT = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
 vec3 film(vec3 c) {
@@ -144,6 +150,14 @@ vec3 encode(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.
 void main() {
   vec2 uv = gl_FragCoord.xy / uORes;
   vec3 col = texture(uColor, uv).rgb;
+  /* restore the crispness upsampling softens, without ringing around stars */
+  vec2 px = 1.0 / uORes;
+  vec3 n1_ = texture(uColor, uv + vec2(px.x, 0.0)).rgb, n2_ = texture(uColor, uv - vec2(px.x, 0.0)).rgb;
+  vec3 n3_ = texture(uColor, uv + vec2(0.0, px.y)).rgb, n4_ = texture(uColor, uv - vec2(0.0, px.y)).rgb;
+  vec3 lo = min(col, min(min(n1_, n2_), min(n3_, n4_))), hi = max(col, max(max(n1_, n2_), max(n3_, n4_)));
+  vec3 room = clamp(min(lo, 1.0 - lo / max(hi, vec3(1e-4))) / max(hi, vec3(1e-4)), 0.0, 1.0);
+  float edge = uSharpen * sqrt(dot(room, vec3(0.2126, 0.7152, 0.0722)));
+  col = clamp(col + (col * 4.0 - n1_ - n2_ - n3_ - n4_) * edge, lo, hi);
   vec3 glow = texture(uBloom, uv).rgb * uBloomNorm;
   col = mix(col, glow, uBloomAmount);
   vec2 v = (uv - 0.5) * vec2(uORes.x / uORes.y, 1.0);
@@ -170,6 +184,8 @@ export class Post {
     this.down = engine.program('down', DOWN_FS);
     this.up = engine.program('up', UP_FS);
     this.final = engine.program('final', FINAL_FS);
+    this.copy = engine.program('copy', COPY_FS);
+    this.over = null;
     this.hist = [];
     this.mips = [];
     this.ups = [];
@@ -179,6 +195,7 @@ export class Post {
   resize(w, h) {
     const { gl } = this.e;
     for (const t of [...this.hist, ...this.mips, ...this.ups]) t.dispose();
+    this.disposeOver();
     this.hist = [new Target(gl, w, h), new Target(gl, w, h)];
     this.mips = [];
     this.ups = [];
@@ -194,7 +211,84 @@ export class Post {
     this.h = h;
   }
 
-  run(scene, f, look) {
+  disposeOver() {
+    const { gl } = this.e;
+    const o = this.over;
+    if (!o) return;
+    o.late.dispose();
+    o.resolve.dispose();
+    gl.deleteFramebuffer(o.fbo);
+    gl.deleteRenderbuffer(o.color);
+    gl.deleteRenderbuffer(o.depth);
+    this.over = null;
+  }
+
+  /** Buffers for work drawn after temporal reconstruction, made on first use. */
+  overlays() {
+    if (this.over) return this.over;
+    const { gl } = this.e;
+    const samples = Math.min(4, gl.getParameter(gl.MAX_SAMPLES));
+    const buffer = (format) => {
+      const rb = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, this.w, this.h);
+      return rb;
+    };
+    const color = buffer(gl.RGBA16F);
+    const depth = buffer(gl.DEPTH_COMPONENT24);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    this.over = { fbo, color, depth, late: new Target(gl, this.w, this.h), resolve: new Target(gl, this.w, this.h) };
+    return this.over;
+  }
+
+  blit(from, to) {
+    const { gl } = this.e;
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, from);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, to);
+    gl.blitFramebuffer(0, 0, this.w, this.h, 0, 0, this.w, this.h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  }
+
+  /** Draw multisampled, then lay the result over the late frame by its coverage. */
+  layer(draw) {
+    const { gl } = this.e;
+    const o = this.overlays();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, o.fbo);
+    gl.viewport(0, 0, this.w, this.h);
+    gl.clearColor(0, 0, 0, 0);
+    gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    draw();
+    this.blit(o.fbo, o.resolve.fbo);
+    o.late.bind();
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+    this.copy.use({ uSrc: o.resolve.tex });
+    drawFullscreen(gl);
+    gl.disable(gl.BLEND);
+  }
+
+  /** Let a world draw sharp, moving detail over the reconstructed image. */
+  late(world, resolved, f) {
+    const o = this.overlays();
+    this.blit(resolved.fbo, o.late.fbo);
+    o.late.bind();
+    world.late({
+      ...f,
+      iw: this.w,
+      ih: this.h,
+      jitter: [0, 0],
+      target: o.late,
+      depthTex: resolved.tex,
+      uniforms: { ...f.uniforms, uRes: [this.w, this.h], uJitter: [0, 0], uPix: (2 * f.cam.tanHalf) / this.h },
+      layer: (draw) => this.layer(draw),
+    });
+    return o.late;
+  }
+
+  run(scene, f, look, world) {
     const { gl } = this.e;
     const prev = this.hist[this.index];
     this.index ^= 1;
@@ -215,7 +309,8 @@ export class Post {
     });
     drawFullscreen(gl);
 
-    let src = next;
+    const image = world?.late ? this.late(world, next, f) : next;
+    let src = image;
     this.mips.forEach((t, i) => {
       t.bind();
       this.down.use({ uSrc: src.tex, uORes: [t.w, t.h], uFirst: i === 0 ? 1 : 0 });
@@ -236,7 +331,7 @@ export class Post {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     this.final.use({
-      uColor: next.tex,
+      uColor: image.tex,
       uBloom: src.tex,
       uORes: [gl.drawingBufferWidth, gl.drawingBufferHeight],
       uBloomAmount: look.bloom ?? 0.06,
@@ -248,6 +343,7 @@ export class Post {
       uContrast: look.contrast ?? 0.12,
       uVignette: look.vignette ?? 0.28,
       uFrame: f.frame,
+      uSharpen: look.sharpen ?? 0.2,
     });
     drawFullscreen(gl);
   }

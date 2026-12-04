@@ -10,7 +10,7 @@ export const PALETTES = {
   terra: { bands: ['888888'], pole: '888888', storm: 'ffffff', turb: 0.75, freq: 9, soft: 1, storms: 7, contrast: 1, eddy: 0 },
   saturn: {
     bands: ['c7ad82', 'dcc9a0', 'ab9069', 'e4d7b8', '94806a', 'c2a67c', 'd3bd93'],
-    pole: '5f6678', storm: 'efe6cf', turb: 0.26, freq: 17, soft: 1.0, storms: 3, contrast: 0.2, eddy: 0,
+    pole: '5f6678', storm: 'efe6cf', turb: 0.15, freq: 17, soft: 1.0, storms: 1, contrast: 0.12, eddy: 0,
   },
   jupiter: {
     bands: ['c9bba5', '8f6247', 'd8cfc0', '6b4a3b', 'ad8f74', '7d6c63', 'cbbda6', '9c7558', 'b7ada0'],
@@ -160,27 +160,29 @@ vec3 eddies(vec3 q, float freq, float strength, float foot) {
   vec3 turned = r * cos(a) + cross(axis, r) * sin(a);
   return q + (turned - r) / freq;
 }
+/* one great analytic cyclone: wound in the shader, so it stays crisp at any distance */
+vec3 cycloneWarp(vec3 n, out float eyeK, out float arms, out float eyeWall) {
+  eyeK = 9.0; arms = 0.0; eyeWall = 0.0;
+  if (uCyclone.w <= 0.0) return n;
+  vec3 rel = n - uCyclone.xyz;
+  rel -= uCyclone.xyz * dot(rel, uCyclone.xyz);
+  rel.y *= 1.35;
+  eyeK = length(rel) / uCyclone.w;
+  if (eyeK >= 2.6) return n;
+  float wob = noise(n * 38.0) * 0.55 + noise(n * 90.0) * 0.28;
+  float turn = (10.5 * exp(-eyeK * 1.5) + wob * 1.3) * smoothstep(2.6, 1.0, eyeK);
+  vec3 x = normalize(cross(uCyclone.xyz, vec3(0.0, 1.0, 0.0))), y = cross(x, uCyclone.xyz);
+  float th = atan(dot(rel, y), dot(rel, x));
+  float spiral = th * 3.0 + log(eyeK + 0.06) * 8.5 + wob * 3.2;
+  arms = sin(spiral) * smoothstep(2.1, 0.8, eyeK) * smoothstep(0.08, 0.35, eyeK);
+  eyeWall = exp(-pow((eyeK - 0.2) * 9.0, 2.0));
+  vec3 k = uCyclone.xyz;
+  return n * cos(turn) + cross(k, n) * sin(turn) + k * dot(k, n) * (1.0 - cos(turn));
+}
 vec3 gasAlbedo(vec3 n, float foot, out float relief) {
   float lod = max(log2(foot * uFlowSize / 1.571), 0.0);
-  /* one great analytic cyclone: wound in the shader, so it stays crisp at any distance */
-  float eyeK = 9.0, arms = 0.0, eyeWall = 0.0;
-  if (uCyclone.w > 0.0) {
-    vec3 rel = n - uCyclone.xyz;
-    rel -= uCyclone.xyz * dot(rel, uCyclone.xyz);
-    rel.y *= 1.35;
-    eyeK = length(rel) / uCyclone.w;
-    if (eyeK < 2.6) {
-      float wob = noise(n * 38.0) * 0.55 + noise(n * 90.0) * 0.28;
-      float turn = (10.5 * exp(-eyeK * 1.5) + wob * 1.3) * smoothstep(2.6, 1.0, eyeK);
-      vec3 x = normalize(cross(uCyclone.xyz, vec3(0.0, 1.0, 0.0))), y = cross(x, uCyclone.xyz);
-      float th = atan(dot(rel, y), dot(rel, x));
-      float spiral = th * 3.0 + log(eyeK + 0.06) * 8.5 + wob * 3.2;
-      arms = sin(spiral) * smoothstep(2.1, 0.8, eyeK) * smoothstep(0.08, 0.35, eyeK);
-      eyeWall = exp(-pow((eyeK - 0.2) * 9.0, 2.0));
-      vec3 k = uCyclone.xyz;
-      n = n * cos(turn) + cross(k, n) * sin(turn) + k * dot(k, n) * (1.0 - cos(turn));
-    }
-  }
+  float eyeK, arms, eyeWall;
+  n = cycloneWarp(n, eyeK, arms, eyeWall);
   vec4 f = textureLod(uFlow, n, lod);
   vec3 q = normalize(n + f.xyz);
   if (uEddy > 0.0) {

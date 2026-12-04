@@ -69,6 +69,12 @@ export class Director {
     this.u = u;
     this.elapsed = u * SHOTS[index].duration;
     this.cut = true;
+    /* each world opens at a resolution it can hold, not at whatever the last one fell to,
+       and is given a moment to warm up before being judged */
+    if (!this.e.opt.scale) {
+      this.e.scale = Math.min(Math.max(this.e.scale, 0.8), SHOTS[index].startScale ?? 1);
+      this.e.lastAdapt = performance.now() + 1200;
+    }
     this.speed = 1;
     this.yaw = this.pitch = this.smoothYaw = this.smoothPitch = 0;
     this.manualAge = 0;
@@ -159,6 +165,7 @@ export class Director {
         spread: v.spread,
         saturation: v.saturation ?? 1,
         contrast: v.contrast ?? 0.14,
+        sharpen: v.sharpen,
         vignette: v.vignette ?? 0.3,
         fade,
         white,

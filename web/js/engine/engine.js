@@ -98,7 +98,7 @@ export class Engine {
     world.render(f);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
-    this.post.run(this.scene, f, look);
+    this.post.run(this.scene, f, look, world);
     this.endQuery(query);
     this.prev = { pos: [...cam.pos], rot: [...cam.rot], tanHalf: cam.tanHalf };
     this.frame++;
@@ -134,14 +134,17 @@ export class Engine {
 
   /** Keep GPU cost inside the frame budget by trading internal resolution. */
   adapt(now, intervalMs, baking) {
-    if (this.opt.scale || baking || now - this.lastAdapt < 500) return;
+    if (this.opt.scale || now - this.lastAdapt < 400) return;
     const budget = this.frameBudget;
     let load;
     if (this.gl.ext.timer && this.gpuMs) load = this.gpuMs / budget;
     else load = intervalMs > budget * 1.35 ? 1.2 : intervalMs < budget * 1.12 ? 0.82 : 0.95;
     let next = this.scale;
-    if (load > 1.0) next = this.scale / Math.min(Math.sqrt(load), 1.15);
-    else if (load < 0.72) next = this.scale + 0.04;
+    /* climb whenever the next step is predicted to fit; a fixed low-water mark would leave one heavy moment's resolution in place for good */
+    const up = this.scale + 0.04;
+    if (load > 1.02) next = this.scale / Math.min(Math.sqrt(load), 1.2);
+    /* while the next world is being prepared, only ever step down */
+    else if (!baking && load * (up / this.scale) ** 2 < 0.97) next = up;
     next = Math.min(this.maxScale, Math.max(this.minScale, Math.round(next * 50) / 50));
     if (next !== this.scale) {
       this.scale = next;

@@ -35,7 +35,7 @@ vec3 photosphere(vec3 p, vec3 d, float t) {
   float g3 = cells(q3 * 240.0 + g2 * 0.6 + time * 21.0, foot * 240.0);
   float fil = fbmLod(q3 * 45.0 + mid * 4.0, foot * 45.0, 5, 0.65);
   float region = smoothstep(-0.12, 0.26, fbm(q * 1.7 + 47.0, 4));
-  float fine = (fil * 0.34 + (0.52 - g1) * 0.4 + (0.52 - g2) * 0.46 + (0.52 - g3) * 0.34) * (0.38 + 0.8 * region);
+  float fine = (fil * 0.34 + (0.52 - g1) * 0.4 + (0.52 - g2) * 0.46 + (0.52 - g3) * 0.34) * (0.16 + 0.98 * region * region);
   float heat = 0.52 + big * 0.5 + mid * (0.22 + 0.36 * region) + fine + (region - 0.5) * 0.13;
   /* starspots with ragged penumbrae */
   float s = fbm(q * 3.9 + 21.0, 5) + fbmLod(q * 30.0, foot * 30.0, 3, 0.6) * 0.13;
@@ -145,7 +145,7 @@ void main() {
       float r = length(p.xz);
       if (r < 1.0 || r > reach + 0.8) continue;
       float k = saturate((r - 1.0) / (reach - 1.0));
-      float want = aB - 0.62 * pow(1.0 - k, 1.4) + 0.05;
+      float want = aB - 0.98 * pow(1.0 - k, 1.7) + 0.05;
       float da = atan(sin(atan(p.z, p.x) - want), cos(atan(p.z, p.x) - want)) * r;
       float width = mix(0.2, 0.035, pow(k, 0.7));
       float stream = exp(-(da * da) / (width * width) - p.y * p.y / (width * width * 0.12)) * step(r, reach);
@@ -231,7 +231,7 @@ export class Star extends Scene {
   *bake() {
     const e = this.e;
     this.skyTex = yield* this.sky({ pole: normalize([0.25, 0.9, 0.35]), core: normalize([-0.8, 0.05, -0.6]), seed: 61 + this.seed });
-    this.rocks = new RockField(e, { levels: [4, 3, 1], seed: this.seed + 19 });
+    this.rocks = yield* RockField.build(e, { seed: this.seed + 19, shards: 4 });
   }
 
   view(u) {
@@ -281,6 +281,9 @@ export class Star extends Scene {
     f.target.bind(f.iw, f.ih);
     this.main.use({ ...f.uniforms, ...this.uniforms(f) });
     drawFullscreen(this.e.gl);
+  }
+
+  late(f) {
     const v = f.shot.view;
     const dist = length(v.pos);
     const presence = smooth(2.7, 4.2, dist);
@@ -302,15 +305,15 @@ export class Star extends Scene {
         uBounce: scale(look.companion, 0.09),
         uFill: scale(look.mid, 0.05),
         uSlab: 0,
-        uLanes: 0,
         uHaze: [look.mid[0] * 0.01, look.mid[1] * 0.01, look.mid[2] * 0.01, 0.07],
         uSky: this.skyTex,
       },
       [
-        { cell: 0.3, grid: 15, size: [0.008, 0.075], thick: 0.14, chance: 0.28 * presence, seed: 11, lod: 0, clear: 0.22, drift: [f.time * 0.006, belt, 0] },
-        { cell: 0.085, grid: 44, size: [0.0022, 0.017], thick: 0.1, chance: 0.45 * presence, seed: 12, lod: 1, clear: 0.07, drift: [f.time * 0.008, belt + 0.03, 0] },
-        { cell: 0.032, grid: 90, size: [0.0008, 0.0046], thick: 0.075, chance: 0.5 * presence, seed: 13, lod: 2, clear: 0.03, drift: [f.time * 0.01, belt + 0.05, 0] },
+        { cell: 0.3, grid: 15, size: [0.008, 0.075], thick: 0.14, chance: 0.28 * presence, seed: 11, clear: 0.2, drift: [f.time * 0.006, belt, 0] },
+        { cell: 0.085, grid: 44, size: [0.0022, 0.017], thick: 0.1, chance: 0.45 * presence, seed: 12, clear: 0.06, drift: [f.time * 0.008, belt + 0.03, 0] },
+        { cell: 0.032, grid: 90, size: [0.0008, 0.0046], thick: 0.075, chance: 0.5 * presence, seed: 13, clear: 0.025, drift: [f.time * 0.01, belt + 0.05, 0] },
       ],
+      { shadowReach: 0.9 },
     );
   }
 

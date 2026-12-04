@@ -110,7 +110,7 @@ vec3 iceSurface(vec3 p, vec3 d, float t) {
   /* the giant's own light fills the night side */
   vec3 gdir = normalize(uGiant.xyz - p);
   float gphase = saturate(0.62 - 0.55 * dot(gdir, uSun));
-  col += ice * vec3(0.52, 0.66, 0.9) * saturate(dot(m, gdir) * 0.9 + 0.1) * 0.2 * gphase;
+  col += ice * vec3(0.52, 0.66, 0.9) * saturate(dot(m, gdir) * 0.82 + 0.18) * 0.34 * gphase;
   col += ice * vec3(0.06, 0.1, 0.19) * 0.05 * saturate(0.5 + 0.5 * dot(m, -uSun));
   col += ice * vec3(0.05, 0.08, 0.14) * 0.011;
   return col;
@@ -135,7 +135,8 @@ float jets(vec3 p) {
     if (q > 38.0) continue;
     float pulse = 0.65 + 0.35 * noise(vec3(along * 26.0 - uTime * 0.55, fk * 7.0, 1.0));
     float fil = saturate(0.6 + 1.5 * noise((p - axis * uTime * 0.012) * vec3(75.0, 20.0, 75.0) + fk));
-    float fall = exp(-along * (2.6 + h.z * 3.0 + 4.0 * (1.0 - g.x))) + 3.2 * exp(-max(along, 0.0) * 55.0);
+    float fall = exp(-along * (2.6 + h.z * 3.0 + 4.0 * (1.0 - g.x))) + 4.8 * exp(-max(along, 0.0) * 75.0);
+    sum += exp(-dot(r, r) / 0.000045) * vigour * 2.4;
     sum += exp(-q) * fall / (width * 24.0 + 0.12) * pulse * mix(1.0, fil, smoothstep(0.0, 0.05, along)) * vigour * 0.72;
     /* the broad faint fan each jet feeds */
     sum += exp(-q * 0.17) * exp(-along * 7.0) * 0.032 / (width * 14.0 + 0.3) * vigour;

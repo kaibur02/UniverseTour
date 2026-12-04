@@ -5,13 +5,99 @@ import { RockField } from '../engine/rocks.js';
 import { Scene } from './base.js';
 import { GAS_GLSL, bakeFlow, bandTexture, ringProfile, ringTexture, gasLook } from './gas.js';
 import { RINGWORLD_GLSL, OBLATE, sunVisibility } from './ringworld.js';
-import { dirFrom, add, scale, normalize, glide, mix, smooth, rng } from '../engine/math.js';
+import { dirFrom, add, sub, cross, scale, normalize, glide, mix, smooth, rng } from '../engine/math.js';
 
 const FS = `${HEAD}${NOISE}${VIEW}${SKY}${GAS_GLSL}${RINGWORLD_GLSL}
 uniform vec3 uP0;
 uniform float uLift;
 uniform float uK;
 uniform vec4 uHazeSlab;
+/* a shepherd moon sweeping its own gap: xyz centre, w radius (planet units) */
+uniform vec4 uMoonlet;
+const float GAPW = 0.0031;
+
+/* walnut-shaped, with a ridge of swept-up ice around its waist */
+float moonletShape(vec3 p) {
+  vec3 q = p / uMoonlet.w;
+  float ridge = 0.24 * exp(-q.y * q.y * 40.0) * (0.85 + 0.3 * noise(q * 5.0));
+  float r = 0.86 + ridge + fbm(q * 2.1 + 4.0, 4) * 0.34 + fbm(q * 7.0, 3) * 0.07;
+  return (length(q * vec3(1.0, 1.35, 1.08)) - r) * uMoonlet.w * 0.55;
+}
+float moonletHit(vec3 o, vec3 d) {
+  vec3 oc = o - uMoonlet.xyz;
+  vec2 b = sphereHit(oc, d, uMoonlet.w * 1.35);
+  if (b.y <= 0.0) return -1.0;
+  float t = max(b.x, 0.0);
+  for (int i = 0; i < 40; i++) {
+    float h = moonletShape(oc + d * t);
+    if (h < max(uPix * t * 0.4, uMoonlet.w * 0.002)) return t;
+    t += h;
+    if (t > b.y) break;
+  }
+  return -1.0;
+}
+vec3 moonletColor(vec3 p, vec3 d, float t) {
+  vec3 q = p - uMoonlet.xyz;
+  float e = max(uPix * t, uMoonlet.w * 0.012);
+  float h = moonletShape(q);
+  vec3 n = normalize(vec3(moonletShape(q + vec3(e, 0, 0)), moonletShape(q + vec3(0, e, 0)), moonletShape(q + vec3(0, 0, e))) - h);
+  vec3 s = q / uMoonlet.w;
+  n = normalize(n + noise3(s * 13.0) * 0.22 + noise3(s * 37.0) * 0.14);
+  vec3 albedo = mix(vec3(0.34, 0.28, 0.22), vec3(0.72, 0.7, 0.68), saturate(0.5 + fbm(s * 3.3, 4) * 1.5));
+  float lit = max(dot(n, uSun), 0.0);
+  float shadow = moonletHit(p + n * uMoonlet.w * 0.03, uSun) > 0.0 ? 0.0 : 1.0;
+  vec3 col = albedo * uSunColor * uSunI * lit * shadow * 0.3;
+  col += albedo * vec3(0.5, 0.42, 0.33) * pow(saturate(0.62 - 0.5 * n.y), 1.2) * 0.55;
+  col += albedo * vec3(0.06, 0.08, 0.12) * 0.5;
+  col += uSunColor * uSunI * pow(1.0 - saturate(dot(n, -d)), 3.0) * pow(saturate(dot(d, uSun)), 3.0) * 0.07;
+  return col;
+}
+/* everything that gives the nearby ring its character: returns a brightness factor */
+float ringFeatures(vec3 q, float r, float foot, out float open) {
+  float ang = atan(q.z, q.x);
+  float am = atan(uMoonlet.z, uMoonlet.x);
+  float rm = length(uMoonlet.xz);
+  float s = (ang - am) * rm;
+  float dg = r - rm;
+  /* the moon's pull leaves scalloped waves on the edge behind and ahead of it */
+  float waveIn = s > 0.0 ? 0.00082 * sin(s * 980.0) * exp(-s * 24.0) * smoothstep(0.001, 0.004, s) : 0.0;
+  float waveOut = s < 0.0 ? 0.00082 * sin(-s * 980.0) * exp(s * 24.0) * smoothstep(0.001, 0.004, -s) : 0.0;
+  float lo = -GAPW + waveIn + 0.00012 * noise(vec3(ang * 5200.0, 3.0, 1.0));
+  float hi = GAPW + waveOut + 0.00012 * noise(vec3(ang * 4700.0, 7.0, 5.0));
+  float fw = max(foot * 0.7, 0.00004);
+  open = smoothstep(lo - fw, lo + fw, dg) * (1.0 - smoothstep(hi - fw, hi + fw, dg));
+  float edges = exp(-pow((dg - hi - 0.0005) / 0.0005, 2.0)) + exp(-pow((dg - lo + 0.0005) / 0.0005, 2.0));
+  float k = 1.0 + edges * 0.75;
+  /* a kinked, clumpy thread of dust riding down the middle of the gap */
+  float kink = 0.00045 * noise(vec3(ang * 900.0 + uTime * 0.02, 1.0, 9.0));
+  float thread = exp(-pow((dg - kink) / max(0.00016, foot), 2.0)) * min(0.00016 / max(foot, 1e-6), 1.0);
+  thread *= saturate(0.55 + noise(vec3(ang * 3000.0, 5.0, 2.0)) * 1.5) * smoothstep(0.0016, 0.004, abs(s));
+  /* faint dusty ringlets still circle inside the gap */
+  float faint = saturate(noise(vec3(dg * 4200.0, 2.0, 7.0)) * 1.4 + 0.25) * (1.0 - smoothstep(0.2, 0.7, foot * 4200.0) * 0.5);
+  open = saturate(open - thread * 0.8 - faint * 0.16 * open);
+  /* spiral density waves wound off distant resonances, crowding as they travel */
+  for (int i = 0; i < 3; i++) {
+    float r0 = i == 0 ? 1.8625 : i == 1 ? 1.918 : 1.792;
+    float x = r - r0;
+    if (x <= 0.0 || x > 0.07) continue;
+    float f = 26000.0 * x + 900.0;
+    float keep = 1.0 - smoothstep(0.7, 1.8, foot * f * 2.0);
+    k *= 1.0 + 0.5 * sin(13000.0 * x * x + 900.0 * x + ang * 9.0) * exp(-x * 52.0) * smoothstep(0.0, 0.0015, x) * keep;
+  }
+  /* self-gravity wakes: short clumps all leaning the same way */
+  vec2 a = vec2(r * 0.93 + ang * rm * 0.36, ang * rm * 0.93 - r * 0.36);
+  float near = 1.0 - smoothstep(0.2, 0.65, foot * 2300.0);
+  if (near > 0.0) k *= 1.0 + near * (0.27 * noise(vec3(a.x * 2300.0, a.y * 900.0, 3.0)) + 0.2 * noise(vec3(a.x * 5200.0, a.y * 1500.0, 11.0)) * (1.0 - smoothstep(0.2, 0.65, foot * 5200.0)));
+  /* the grain of individual pebbles just resolving close below */
+  float grain = 1.0 - smoothstep(0.2, 0.6, foot * 6500.0);
+  if (grain > 0.0) k *= 1.07 + grain * (noise(vec3(q.x * 6500.0, q.z * 6500.0, 7.0)) * 0.4 + saturate(0.46 - worley(vec3(q.x * 2400.0, q.z * 2400.0, 3.0))) * 1.9 - 0.17);
+  float speck = 1.0 - smoothstep(0.2, 0.6, foot * 17000.0);
+  if (speck > 0.0) k *= 1.0 + speck * (saturate(0.4 - worley(vec3(q.x * 9000.0, q.z * 9000.0, 9.0))) * 2.6 - 0.2);
+  /* broad patches of finer, dimmer dust, drawn out into radial spokes */
+  float spoke = smoothstep(0.12, 0.55, noise(vec3(ang * 95.0 + (r - rm) * 60.0, r * 17.0, 4.0)) + noise(vec3(ang * 260.0, r * 31.0, 8.0)) * 0.35);
+  k *= 1.0 - 0.3 * spoke * smoothstep(0.004, 0.02, abs(r - rm));
+  return k;
+}
 void main() {
   vec3 d = viewRay();
   vec3 o = uP0 + uCamPos * uK + vec3(0.0, uLift, 0.0);
@@ -45,9 +131,13 @@ void main() {
     lanes += noise(vec3(r * 420.0, 0.3, 1.7)) * 0.75 * (1.0 - smoothstep(0.25, 0.7, foot * 420.0));
     lanes += noise(vec3(r * 1500.0, 4.3, 2.1)) * 0.6 * (1.0 - smoothstep(0.25, 0.7, foot * 1500.0));
     lanes += noise(vec3(r * 5200.0, 8.1, 6.7)) * 0.45 * (1.0 - smoothstep(0.25, 0.7, foot * 5200.0));
-    float k = max(1.0 + lanes * 1.25, 0.04);
+    /* close below, the ringlets soften into drifts of separate grains */
+    float close_ = 1.0 - smoothstep(0.012, 0.06, tw);
+    float k = max(1.0 + lanes * mix(1.15, 0.62, close_), 0.06);
+    float open;
+    k *= max(ringFeatures(q, r, foot, open), 0.0);
     float gap = smoothstep(-0.5, -0.2, noise(vec3(r * 190.0, 9.0, 3.0)));
-    k *= mix(0.12, 1.0, gap);
+    k *= mix(mix(0.2, 0.55, close_), 1.0, gap);
     /* streaks drawn out along the orbit */
     float ang = atan(q.z, q.x);
     k *= 1.0 + 0.45 * noise(vec3(r * 900.0, ang * 90.0, 5.0)) * (1.0 - smoothstep(0.2, 0.7, foot * 900.0));
@@ -58,7 +148,15 @@ void main() {
     float cover = behindIt ? max(fade, 0.95) : fade;
     float alpha = saturate(ring.a * clamp(k * 1.7, behindIt ? 0.9 : 0.12, 1.12)) * cover;
     if (behindIt) alpha = max(alpha, 0.99 * smoothstep(0.01, 0.16, ring.a));
-    vec3 sheet = ring.rgb * vec3(0.8, 0.88, 1.04) * k * 0.66;
+    /* ice and rust mingle from ringlet to ringlet */
+    vec3 tint = mix(vec3(1.07, 0.97, 0.86), vec3(0.9, 0.99, 1.11), smoothstep(-0.32, 0.32, noise(vec3(r * 31.0, 2.0, 2.0)) + noise(vec3(r * 130.0, 6.0, 1.0)) * 0.45));
+    vec3 sheet = ring.rgb * vec3(0.8, 0.88, 1.04) * tint * k * 0.66;
+    /* the moon's long shadow, drawn out by the low sun */
+    vec3 toMoon = uMoonlet.xyz - q;
+    float b = dot(toMoon, uSun);
+    if (b > 0.0) sheet *= mix(0.1, 1.0, smoothstep(uMoonlet.w * 0.72, uMoonlet.w * 1.02 + b * 0.006, length((toMoon - uSun * b) * vec3(1.0, 1.25, 1.0))));
+    sheet *= 1.0 - open * 0.9;
+    alpha *= 1.0 - open * (behindIt ? 0.0 : 0.9);
     col = sheet * fade + col * (1.0 - alpha);
     if (alpha > 0.4) depth = tl;
   }
@@ -81,6 +179,11 @@ void main() {
     vec3 dust = uHazeSlab.rgb * uSunColor * uSunI * phase * shade * 0.022;
     col = col * exp(-tau) + dust * (1.0 - exp(-tau));
   }
+  float tm = moonletHit(o, d);
+  if (tm > 0.0 && (tp < 0.0 || tm < tp)) {
+    col = moonletColor(o + d * tm, d, tm);
+    depth = tm / uK;
+  }
   float glare = 0.9 * exp(-ang / 0.006) + 0.09 * exp(-ang / 0.035) + 0.012 * exp(-ang / 0.17) + 0.0016 * exp(-ang / 0.7);
   col += uSunColor * uSunI * glare * uSunVis;
   fragColor = vec4(col, depth);
@@ -98,6 +201,13 @@ export class RingFlight extends Scene {
     this.mirror = seed === 0 ? 1 : r() < 0.5 ? -1 : 1;
   }
 
+  /** The shepherd moon creeps along its gap ahead of the viewer. */
+  moonlet(t) {
+    const r = 1.8452;
+    const a = ((87.9 + (this.mirror < 0 ? 4.2 : 0)) * Math.PI) / 180 - t * 1.6e-5;
+    return [r * Math.cos(a), 0.00105, r * Math.sin(a), 0.00155];
+  }
+
   *bake() {
     const e = this.e;
     this.flowSize = 1536;
@@ -106,7 +216,8 @@ export class RingFlight extends Scene {
     this.profile = ringProfile(this.seed + 2, this.ringTint);
     this.ring = this.own(ringTexture(e.gl, this.profile));
     this.skyTex = yield* this.sky({ pole: normalize([0.3, 0.8, 0.52]), core: normalize([0.85, 0.1, -0.5]), seed: 11 + this.seed });
-    this.rocks = new RockField(e, { levels: [4, 3, 1], seed: this.seed + 4 });
+    this.rocks = yield* RockField.build(e, { seed: this.seed + 4 });
+    this.bodies = this.heroes();
   }
 
   view(u) {
@@ -128,6 +239,26 @@ export class RingFlight extends Scene {
       bloom: 0.085,
       float: 0.0008,
     };
+  }
+
+  /** A few large bodies set beside the flight path, to be passed closely. */
+  heroes() {
+    const r = rng(this.seed + 77);
+    return [
+      [0.2, 5.4, -2.7, 0.62],
+      [0.4, 6.5, 3.4, 0.9],
+      [0.58, 3.8, 1.5, 0.36],
+      [0.74, 5.2, -2.2, 0.55],
+      [0.93, 4.6, 2.1, 0.48],
+      [1.04, 7.5, -3.6, 0.85],
+    ].map(([u, ahead, side, size], i) => {
+      const v = this.view(u);
+      const fwd = normalize(sub(v.look, v.pos));
+      const right = normalize(cross(fwd, [0, 1, 0]));
+      const pos = add(v.pos, add(scale(fwd, ahead), scale(right, side * this.mirror)));
+      pos[1] = Math.min(v.pos[1] - size * 1.5 - 0.15, 0.55 - size * 0.6 + r() * 0.15);
+      return { pos, size, variant: i, seed: 200 + i + this.seed, spin: 0.045 + r() * 0.05, drift: [-0.025 - r() * 0.03, 0, 0], tone: 0.2 + r() * 0.7, shape: [1.18, 0.74 + r() * 0.2, 0.92] };
+    });
   }
 
   uniforms(f) {
@@ -156,15 +287,19 @@ export class RingFlight extends Scene {
       uLift: v.lift,
       uK: K,
       uHazeSlab: [1.0, 0.86, 0.68, 0.85],
+      uMoonlet: this.moonlet(f.time),
     };
   }
 
   render(f) {
-    const base = this.uniforms(f);
     f.target.bind(f.iw, f.ih);
-    this.main.use({ ...f.uniforms, ...base });
+    this.main.use({ ...f.uniforms, ...this.uniforms(f) });
     drawFullscreen(this.e.gl);
-    const ice = { saturn: [0.76, 0.78, 0.82], ice: [0.68, 0.8, 0.95], rust: [0.72, 0.62, 0.55] }[this.ringTint];
+  }
+
+  late(f) {
+    const base = this.uniforms(f);
+    const ice = { saturn: [0.9, 0.93, 0.98], ice: [0.8, 0.94, 1.08], rust: [0.9, 0.76, 0.65] }[this.ringTint];
     const t = f.time;
     this.rocks.draw(
       f,
@@ -172,23 +307,24 @@ export class RingFlight extends Scene {
         uSun: base.uSun,
         uSunColor: base.uSunColor,
         uSunI: 6.0,
-        uAlbedo: [0.46, 0.39, 0.31],
+        uAlbedo: [0.42, 0.36, 0.29],
         uAlbedo2: ice,
-        uIce: 0.28,
+        uIce: 0.66,
         uBounceDir: [0, -0.1, -1],
-        uBounce: [0.3, 0.25, 0.18],
-        uFill: [0.065, 0.08, 0.11],
+        uBounce: [0.13, 0.11, 0.085],
+        uBelow: [0.4, 0.35, 0.28],
+        uFill: [0.05, 0.066, 0.1],
         uSlab: 0.45,
-        uLanes: 1,
         uHaze: [0.012, 0.0103, 0.0084, 0.0042],
         uSky: this.skyTex,
       },
       [
-        { cell: 10.5, grid: 22, size: [0.12, 1.7], thick: 0.3, chance: 0.2, seed: 1, lod: 0, clear: 0.9, drift: [-t * 0.07, 0, 0] },
-        { cell: 2.3, grid: 56, size: [0.04, 0.46], thick: 0.24, chance: 0.42, seed: 2, lod: 1, clear: 0.35, drift: [-t * 0.1, 0, 0.0] },
-        { cell: 0.66, grid: 96, size: [0.011, 0.12], thick: 0.17, chance: 0.72, seed: 3, lod: 2, clear: 0.15, drift: [-t * 0.13, 0, 0] },
-        { cell: 0.22, grid: 128, size: [0.004, 0.032], thick: 0.13, chance: 0.75, seed: 4, lod: 2, clear: 0.07, drift: [-t * 0.15, 0, 0] },
+        { cell: 10.5, grid: 22, size: [0.1, 1.3], thick: 0.3, chance: 0.11, seed: 1, lanes: true, ceil: 0.52, spin: 0.09, drift: [-t * 0.07, 0, 0] },
+        { cell: 2.3, grid: 56, size: [0.03, 0.4], thick: 0.22, chance: 0.3, seed: 2, lanes: true, ceil: 0.5, spin: 0.14, drift: [-t * 0.1, 0, 0] },
+        { cell: 0.66, grid: 96, size: [0.01, 0.11], thick: 0.16, chance: 0.7, seed: 3, lanes: true, ceil: 0.48, spin: 0.2, drift: [-t * 0.13, 0, 0] },
+        { cell: 0.22, grid: 128, size: [0.0035, 0.03], thick: 0.11, chance: 0.82, seed: 4, lanes: true, ceil: 0.45, spin: 0.26, drift: [-t * 0.15, 0, 0] },
       ],
+      { bodies: this.bodies, shadowReach: 11 },
     );
   }
 

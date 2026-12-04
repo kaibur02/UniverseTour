@@ -25,7 +25,7 @@ void main() {
   float th = atan(pw.y, pw.x);
   float ph = th - uWind * log(r + 0.03) + gfbm(s * 1.9 + 5.0, 4) * 0.75;
   /* noise laid out along the spiral: fast across the arms, slow along them */
-  vec3 along = vec3(cos(ph) * 7.0, sin(ph) * 7.0, log(r + 0.03) * 3.2 + uSeed);
+  vec3 along = vec3(cos(ph) * 7.0, sin(ph) * 7.0, log(r + 0.03) * 5.4 + uSeed);
   float lane = gfbm(along + w.x * 1.8, 6);
   float fine = gfbm(along * 3.1 + vec3(w * 3.0, 4.0), 6);
   float mott = gfbm(s * 13.0 + vec3(w * 4.0, 0.0), 6);
@@ -37,7 +37,7 @@ void main() {
   arm *= smoothstep(0.06, 0.2, r);
   float disk = exp(-r * 2.7) * smoothstep(1.2, 0.5, r + w.y * 0.24);
 
-  float stars = disk * (0.2 + 1.15 * arm) * max(0.78 + 0.75 * mott + 0.55 * grit + 0.25 * fine, 0.1);
+  float stars = disk * (0.13 + 1.34 * arm) * max(0.78 + 0.75 * mott + 0.55 * grit + 0.25 * fine, 0.1);
 
   float inner = pow(0.5 + 0.5 * cos(2.0 * ph + lane * 1.6 - 1.15), 5.0);
   float thread = pow(saturate(1.0 - abs(fine) * 2.7), 3.0);
@@ -77,8 +77,48 @@ uniform float uDiskGain;
 uniform float uClumps;
 /* x: handedness, y: disturbance, z: disc light, w: disc thickness */
 vec4 gMorph = vec4(1.0, 0.0, 1.0, 1.0);
-void galaxy(vec3 o, vec3 d, float pixel, float bulgeSize, float dustAmount, out vec3 light, out vec3 trans) {
-  light = vec3(0.0); trans = vec3(1.0);
+/*
+ * Seen from outside, the young stars, gas and dust are a sheet far thinner than a
+ * pixel's depth of view, so they are met exactly where the ray pierces it, with
+ * structure far finer than the baked map: feathers of dust, clouds of stars and
+ * knots of newborn clusters.
+ */
+void sheet(vec3 p, float t, float slant, float pixel, float dustAmount, out vec3 e, out vec3 T) {
+  e = vec3(0.0); T = vec3(1.0);
+  float r = length(p.xz);
+  if (r > 1.3) return;
+  vec2 at = vec2(p.x, p.z * gMorph.x);
+  if (gMorph.y > 0.0) at += vec2(sin(at.y * 4.1 + at.x * 2.0), cos(at.x * 3.3 - at.y * 1.7)) * gMorph.y * 0.22;
+  float foot = pixel * t / mix(slant, 1.0, 0.55);
+  vec4 m = textureLod(uMap, at / 2.4 + 0.5, max(log2(foot * 1700.0), 0.0));
+  float lr = log(r + 0.03);
+  float ph = atan(at.y, at.x) - 3.1 * lr;
+  vec3 bend = noise3(vec3(at * 13.0, 5.0));
+  float f1 = fbmLod(vec3(cos(ph) * 19.0, sin(ph) * 19.0, lr * 37.0) + bend * 2.4, foot * 40.0 / max(r, 0.12), 5, 0.62);
+  float f2 = fbmLod(vec3(at * 78.0, 3.0) + bend * 2.6 + f1 * 2.4, foot * 78.0, 5, 0.66);
+  float f3 = fbmLod(vec3(at * 340.0, 7.0) + f2 * 1.5, foot * 340.0, 3, 0.66);
+  float feather = pow(saturate(1.0 - abs(f1 + f2 * 0.85) * 2.9), 3.0);
+  float body = smoothstep(0.03, 0.14, r) * smoothstep(1.12, 0.62, r);
+  float dust = m.g * max(0.3 + 1.45 * feather + f2 * 1.5 + f3 * 0.8, 0.0) + feather * body * (0.05 + m.r * 0.5) * saturate(0.5 + f2 * 2.0);
+  T = exp(-vec3(0.68, 1.0, 1.45) * dust * dustAmount * 1.95 / pow(slant, 0.7));
+  float clouds = max(1.0 + f2 * 1.7 + f3 * 1.9, 0.07);
+  clouds *= 1.0 + 1.6 * pow(saturate(0.45 + noise(vec3(at * 38.0 + f2 * 2.0, 13.0)) * 1.2), 4.0);
+  vec3 old = mix(uCore, uDisk, smoothstep(0.08, 0.5, r));
+  /* clusters: a few bright, many faint, strung where stars are being born */
+  float keep1 = 1.0 - smoothstep(0.3, 0.75, foot * 150.0), keep2 = 1.0 - smoothstep(0.3, 0.75, foot * 420.0);
+  vec3 warp = noise3(vec3(at * 70.0, 9.0));
+  float k1 = pow(saturate(1.0 - worley(vec3(at * 150.0 + warp.xy * 1.3, 1.5)) * 2.3), 3.0) * saturate(0.4 + noise(vec3(at * 41.0, 2.0)) * 1.9);
+  float k2 = pow(saturate(1.0 - worley(vec3(at * 420.0 + warp.yz * 1.9, 6.5)) * 2.4), 3.0) * saturate(0.45 + noise(vec3(at * 110.0, 8.0)) * 1.9);
+  float young = m.b * (mix(1.0, 0.2 + k1 * 11.0, keep1) + (k2 * 13.0 - 0.3) * keep2 * 0.55);
+  float born = m.a * mix(0.8, k2 * 7.0 + k1 * 3.0 + 0.12, keep2);
+  /* great nurseries beaded along the inner lanes, large enough to read from far off */
+  float beads = pow(saturate(1.0 - worley(vec3(at * 62.0 + warp.xy * 0.8, 4.5)) * 2.1), 2.0) * saturate(0.2 + noise(vec3(at * 19.0, 6.0)) * 2.4);
+  born += beads * saturate(m.b * 2.2 + m.a) * 2.6;
+  e = old * m.r * clouds * 0.42 + (uYoung * young * 0.8 + vec3(1.0, 0.24, 0.36) * born * 0.78) * uClumps;
+  e *= gMorph.z * uDiskGain / pow(slant, 0.72);
+}
+void galaxy(vec3 o, vec3 d, float pixel, float bulgeSize, float dustAmount, out vec3 light, out vec3 trans, out float pierce) {
+  light = vec3(0.0); trans = vec3(1.0); pierce = -1.0;
   vec2 bound = sphereHit(o, d, 1.3);
   const float H = 0.075;
   float t0 = 0.0, t1 = max(bound.y, 0.0);
@@ -90,7 +130,33 @@ void galaxy(vec3 o, vec3 d, float pixel, float bulgeSize, float dustAmount, out 
   float planeT = abs(d.y) > 1e-5 ? -o.y / d.y : -1.0;
   vec3 throughAll = vec3(1.0), atPlane = vec3(1.0);
   vec3 sum = vec3(0.0), T = vec3(1.0);
-  if (t1 > t0) {
+  /* from within the disc it is a volume; from outside, a sharp sheet in a soft glow */
+  float outside = smoothstep(0.012, 0.085, abs(o.y)) * (gMorph.w < 1.8 ? 1.0 : 0.25);
+  if (t1 > t0 && outside > 0.0) {
+    vec3 se = vec3(0.0), sT = vec3(1.0);
+    bool meets = planeT > t0 - 0.01 && planeT < t1 + 0.01 && length((o + d * planeT).xz) < 1.3;
+    if (meets) { sheet(o + d * planeT, planeT, max(abs(d.y), 0.13), pixel, dustAmount, se, sT); pierce = planeT; }
+    vec3 glow = vec3(0.0);
+    const int M = 22;
+    float jj = jitterNoise();
+    float ds = (t1 - t0) / float(M);
+    for (int i = 0; i < M; i++) {
+      float t = t0 + (float(i) + jj) * ds;
+      vec3 p = o + d * t;
+      float r = length(p.xz);
+      vec2 at = vec2(p.x, p.z * gMorph.x);
+      vec4 m = textureLod(uMap, at / 2.4 + 0.5, max(log2(max(pixel * t, 0.012) * 1700.0), 0.0));
+      float flare = 1.0 + r * 0.8;
+      float ys = exp(-abs(p.y / gMorph.w) / (0.016 * flare)) * 31.0 / flare;
+      vec3 e = gMorph.z * mix(uCore, uDisk, smoothstep(0.08, 0.5, r)) * m.r * ys * 0.4 * uDiskGain;
+      glow += e * ds * (meets && t > planeT ? sT : mix(vec3(1.0), sT, 0.12));
+    }
+    sum = glow + se * mix(vec3(1.0), sT, 0.45);
+    T = sT;
+    if (meets) atPlane = sT;
+  }
+  if (outside < 1.0 && t1 > t0) {
+    vec3 insideSum = vec3(0.0), insideT = vec3(1.0);
     int N = int(56.0 + 48.0 * uQuality);
     float j = jitterNoise();
     bool inside = abs(o.y) < H && length(o.xz) < 1.3;
@@ -124,10 +190,12 @@ void galaxy(vec3 o, vec3 d, float pixel, float bulgeSize, float dustAmount, out 
       vec3 e = gMorph.z * (old * m.r * ys * 0.82 + (uYoung * m.b * yy * 0.72 + vec3(1.0, 0.24, 0.32) * m.a * yy * 0.95) * uClumps) * uDiskGain;
       vec3 sig = vec3(0.7, 1.0, 1.42) * m.g * yd * dustAmount * 1.55;
       vec3 a = exp(-sig * ds);
-      sum += T * e * mix(vec3(ds), (1.0 - a) / max(sig, 1e-4), step(1e-3, sig));
-      T *= a;
-      if (mid > 0.0 && t < mid) atPlane = T;
+      insideSum += insideT * e * mix(vec3(ds), (1.0 - a) / max(sig, 1e-4), step(1e-3, sig));
+      insideT *= a;
+      if (mid > 0.0 && t < mid) atPlane = insideT;
     }
+    sum = mix(insideSum, sum, outside);
+    T = mix(insideT, T, outside);
   }
   /* central bulge: split into the part in front of the dust and the part behind */
   vec3 so = vec3(o.x, o.y * 1.75, o.z), sd = vec3(d.x, d.y * 1.75, d.z);
@@ -141,6 +209,8 @@ void galaxy(vec3 o, vec3 d, float pixel, float bulgeSize, float dustAmount, out 
   if (planeT > 0.0) front = smoothstep(-1.6, 1.6, (planeT * len - along) / (bulgeSize * (1.0 + k)));
   else if (t1 > t0) front = 0.5;
   vec3 seen = mix(T, vec3(1.0), front);
+  /* from beside the disc, feather the line between rays that meet it and rays that pass over */
+  if (t1 > t0) seen = mix(seen, vec3(1.0), smoothstep(-0.075, 0.012, d.y * sign(o.y)) * (1.0 - outside));
   light = sum + uCore * core * seen * smoothstep(-0.12, 0.1, along);
   trans = T;
 }
@@ -157,8 +227,23 @@ void main() {
   vec3 rel = uCamPos;
   vec3 o = uHome + rel;
   vec3 light, trans;
-  galaxy(o, d, uPix, 0.062, 1.0, light, trans);
+  float pierce;
+  galaxy(o, d, uPix, 0.062, 1.0, light, trans, pierce);
   vec3 col = skyColor(d) * trans + light;
+  /* a faint bridge of stripped stars and dust reaching to the companion */
+  if (abs(d.y) > 1e-4) {
+    float tb = (0.035 - o.y) / d.y;
+    if (tb > 0.0) {
+      vec2 q = (o + d * tb).xz;
+      vec2 a = vec2(-0.66, 0.1), b = vec2(-1.16, 0.5);
+      float h = clamp(dot(q - a, b - a) / dot(b - a, b - a), 0.0, 1.0);
+      vec2 bow = vec2(-0.05, -0.1) * sin(h * PI);
+      float off = length(q - mix(a, b, h) - bow);
+      float strand = saturate(0.55 + fbm(vec3(q * 23.0, 3.0), 4) * 1.7);
+      float w = mix(0.07, 0.03, h);
+      col += mix(uDisk, vec3(0.75, 0.7, 0.68), 0.5) * exp(-off * off / (w * w)) * strand * strand * 0.0085 / max(abs(d.y), 0.3) * smoothstep(0.25, 0.8, length(rel)) * smoothstep(0.0, 0.25, h) * trans;
+    }
+  }
   /* a small companion swept up at the end of one arm */
   vec3 cc = vec3(-1.16, 0.07, 0.5) - o;
   float ca = dot(cc, d);
@@ -169,7 +254,8 @@ void main() {
     float mott = 0.8 + 0.5 * fbm((o + d * ca) * 22.0, 4);
     col += vec3(1.0, 0.8, 0.6) * (0.55 * exp(-cr * cr * 900.0) + 0.12 * exp(-cr * 24.0) * mott + 0.012 * exp(-cr * 8.0)) * smoothstep(0.1, 0.6, length(rel)) * mix(vec3(1.0), trans, 0.5);
   }
-  float depth = FAR;
+  /* the disc keeps its true distance, so it stays sharp as the camera flies out */
+  float depth = pierce > 0.0 && abs(o.y) > 0.03 ? pierce : FAR;
   /* the home system: a sun, four worlds and a thin veil of orbiting dust */
   float dist = length(rel);
   vec3 toStar = -rel / dist;
@@ -285,12 +371,13 @@ void main() {
   vec3 d = viewRay();
   /* a richer patch of the field, which the drifting camera slowly finds */
   float rich = 0.55 + 1.5 * smoothstep(0.55, 0.99, dot(d, normalize(vec3(uRich, 0.16, -1.0))));
-  vec3 col = islets(d, 13.0, 0.22 * rich, 0.095, 11.0) + islets(d, 31.0, 0.19 * rich, 0.065, 12.0) + islets(d, 68.0, 0.15 * rich, 0.042, 13.0);
+  vec3 col = islets(d, 13.0, 0.3 * rich, 0.095, 11.0) + islets(d, 31.0, 0.29 * rich, 0.065, 12.0) + islets(d, 68.0, 0.22 * rich, 0.042, 13.0);
   col += field(d, 46.0, 0.34, 0.13, 1.0) + field(d, 130.0, 0.4, 0.042, 2.0) + field(d, 330.0, 0.44, 0.014, 3.0) * rich;
   /* barely-there filaments of the cosmic web */
   vec3 w = vec3(fbm(d * 4.0, 4), fbm(d * 4.0 + 9.0, 4), fbm(d * 4.0 + 21.0, 4));
   col += vec3(0.1, 0.14, 0.26) * pow(saturate(1.0 - abs(fbm(d * 3.0 + w * 2.0, 5)) * 3.2), 5.0) * 0.0016;
   col += vec3(0.00009, 0.00011, 0.0002);
+  float depth = FAR;
   /* galaxies, nearest composited last (the array is sorted far to near) */
   for (int i = 0; i < 7; i++) {
     float size = uAt[i].w;
@@ -308,10 +395,12 @@ void main() {
     if (miss > 2.2 || dot(o, ld) > 1.3) continue;
     vec3 light, trans;
     gMorph = uMorph[i];
-    galaxy(o, ld, uPix, uStyle[i].x, uStyle[i].y, light, trans);
+    float pierce;
+    galaxy(o, ld, uPix, uStyle[i].x, uStyle[i].y, light, trans, pierce);
+    if (pierce > 0.0 && dot(light, vec3(1.0)) > 0.004) depth = pierce * size;
     col = col * trans + light * uStyle[i].z * mix(vec3(1.0), vec3(1.0, 0.82, 0.64), uStyle[i].w);
   }
-  fragColor = vec4(col, FAR);
+  fragColor = vec4(col, depth);
 }`;
 
 /* ---- the stars themselves, as points ---- */
@@ -335,11 +424,16 @@ uniform vec3 uYoung;
 uniform vec3 uCore;
 out vec3 vColor;
 uint pcg(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }
-float rnd(uint k) { return float(pcg(uint(gl_VertexID) * 8u + k)) / 4294967295.0; }
+uint gSeed;
+float rnd(uint k) { return float(pcg(gSeed * 8u + k)) / 4294967295.0; }
 void main() {
   vec3 world;
   vec3 color;
   float flux;
+  /* two stars in five belong to a cluster, and share the draw that places it */
+  bool clustered = uMode == 0 && gl_VertexID % 5 < 2;
+  uint member = uint(gl_VertexID) / 5u;
+  gSeed = clustered ? (member / 28u) * 7u + 3000001u : uint(gl_VertexID);
   if (uMode == 0) {
     /* place stars by rejection against the structure map */
     float best = -1.0; vec2 p = vec2(0.0); vec4 m = vec4(0.0);
@@ -348,19 +442,30 @@ void main() {
       float th = rnd(a * 2u + 1u + 11u * a) * 6.2831853;
       vec2 q = r * vec2(cos(th), sin(th));
       vec4 s = textureLod(uMap, q / 2.4 + 0.5, 1.0);
-      float want = (s.r + s.b * 1.6 + s.a) * exp(r * 2.5);
+      float want = (clustered ? s.b * 3.0 + s.a * 2.0 + s.r * 0.12 : s.r + s.b * 1.6 + s.a) * exp(r * 2.5);
       float score = want / (rnd(20u + a) + 0.02);
       if (score > best) { best = score; p = q; m = s; }
+    }
+    float tight = 0.0015 + 0.006 * rnd(40u);
+    float strength = 0.45 + 2.2 * pow(rnd(41u), 3.0);
+    if (clustered) {
+      gSeed = uint(gl_VertexID);
+      float rr = sqrt(-2.0 * log(rnd(42u) + 1e-5)) * tight, aa = rnd(43u) * 6.2831853;
+      p += rr * vec2(cos(aa), sin(aa));
     }
     float u1 = rnd(31u), u2 = rnd(32u);
     float gauss = sqrt(-2.0 * log(u1 + 1e-6)) * cos(6.2831853 * u2);
     float r = length(p);
-    vec3 local = vec3(p.x, gauss * 0.007 * (1.0 + r), p.y);
+    vec3 local = vec3(p.x, gauss * (clustered ? 0.0016 : 0.007 * (1.0 + r)), p.y);
     float blue = clamp(m.b / (m.r + m.b + 0.001) * 2.2, 0.0, 1.0);
     float pick = rnd(33u);
     color = mix(mix(uCore, vec3(1.0, 0.93, 0.86), smoothstep(0.05, 0.55, r)), uYoung * 1.25, step(pick, blue));
     if (pick > 0.985) color = vec3(1.0, 0.4, 0.45);
     flux = pow(max(rnd(34u), 0.004), -0.62) * 0.07;
+    if (clustered) {
+      color = mix(color, rnd(44u) < 0.24 ? vec3(1.1, 0.36, 0.46) : uYoung * 0.85 + 0.34, 0.78);
+      flux *= strength * (0.2 + 1.15 * smoothstep(0.16, 0.34, r));
+    }
     /* dust between this star and the eye */
     vec3 w = uCenter + uFrame3 * local * uScale;
     vec3 eye = transpose(uFrame3) * (uCamPos + uHome - uCenter) / uScale;
@@ -433,8 +538,10 @@ class GalaxyScene extends Scene {
     this.map = this.own(yield* bake2D(e, this.mapProgram, n, n, { uSeed: 4.2 + (this.seed % 17) * 2.3, uWind: WIND }, { tile: 512 }));
   }
 
+  /** Points are drawn after temporal reconstruction: exact, with nothing smeared. */
   drawStars(f, extra, count) {
     const { gl } = this.e;
+    f.target.bind(f.iw, f.ih);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
     this.points.use({
@@ -485,7 +592,7 @@ export class Insignificance extends GalaxyScene {
     const dist = logMix(9.5e-5, 2.5, travel);
     const out = Math.atan2(this.home[0], this.home[2]) * (180 / Math.PI);
     const az = out + m * mix(13, -26, glide(u, 0.5));
-    const el = mix(3.6, 14, smooth(0.04, 0.26, u)) + smooth(0.16, 0.62, u) * 36;
+    const el = mix(3.6, 19, smooth(0.03, 0.22, u)) + smooth(0.14, 0.58, u) * 33;
     const dir = dirFrom(az, el);
     const toCentre = smooth(0.2, 0.68, travel);
     const target = scale(this.home, -toCentre);
@@ -501,7 +608,8 @@ export class Insignificance extends GalaxyScene {
       look: add(target, add(scale(right, -m * offset), scale(up, -offset * 0.25))),
       roll: m * mix(0.12, -0.2, glide(u)),
       fov: 46,
-      exposure: mix(1.0, 1.08, travel),
+      /* the eye opens wide inside the dim disc, and stops down as the whole galaxy appears */
+      exposure: mix(1.0, 1.08, travel) + 1.1 * smooth(0.02, 0.14, travel) * (1 - smooth(0.2, 0.52, travel)) + 0.75 * smooth(0.45, 0.66, travel) * (1 - smooth(0.78, 0.95, travel)),
       bloom: 0.075,
       saturation: 1.04,
       float: 0.0006,
@@ -537,9 +645,9 @@ export class Insignificance extends GalaxyScene {
       uOrbitN: n,
       uSystem: 1 - smooth(6e-4, 4e-3, v.distance),
       uDiskGain: 0.44 - 0.23 * smooth(0.0012, 0.012, v.distance) + 0.89 * smooth(0.03, 0.9, v.distance),
-      uClumps: 0.12 + 0.88 * smooth(0.02, 0.28, v.distance),
+      uClumps: 0.4 + 0.6 * smooth(0.012, 0.2, v.distance),
       uSky: this.skyTex,
-      uSkyGain: 0.8 * (1 - smooth(0.004, 0.2, v.distance)) + 0.02,
+      uSkyGain: 0.8 * (1 - smooth(0.002, 0.07, v.distance)) + 1.7 * (1 - smooth(0.00025, 0.012, v.distance)) + 0.02,
       uStarGain: 0.95 * (1 - smooth(0.05, 0.9, v.distance)) + 0.12,
     };
   }
@@ -549,8 +657,13 @@ export class Insignificance extends GalaxyScene {
     const u = this.uniforms(f);
     this.main.use({ ...f.uniforms, ...u });
     drawFullscreen(this.e.gl);
+  }
+
+  late(f) {
     const d = f.shot.view.distance;
-    this.drawStars(f, { uHome: this.home, uGain: 0.03 + 0.3 * smooth(0.12, 1.1, d) }, 520000);
+    /* from within the disc its stars would collapse into a hard line, so they wait */
+    const clear = 0.22 + 0.78 * smooth(0.006, 0.045, d);
+    this.drawStars(f, { uHome: this.home, uGain: (0.025 + 0.055 * smooth(0.02, 0.12, d) + 0.17 * smooth(0.14, 1.1, d)) * clear }, 950000);
     this.drawStars(f, { uHome: this.home, uMode: 1, uGain: 1 }, 26000);
   }
 }
@@ -565,9 +678,9 @@ export class Between extends GalaxyScene {
     const list = [
       [[9 * m, 13, -70], 1.5, [0.2, 0.9, 0.4], 2.0, 0.06, 0.8, 0.75, 0.3],
       [[-33 * m, -12, -66], 1.3, [-0.5, 0.55, 0.65], 0.7, 0.2, 0.2, 0.55, 0.9],
-      [[27 * m, -12, -52], 1.1, [0.7, 0.2, 0.68], 4.0, 0.05, 1.0, 0.85, 0.0],
+      [[27 * m, -12, -52], 0.85, [0.7, 0.2, 0.68], 4.0, 0.05, 1.0, 0.55, 0.0],
       /* a close pair, caught mid-encounter */
-      [[-11.6 * m, 4.3, -27], 1.25, [0.25 * m, 0.55, 0.8], 1.2, 0.07, 1.3, 0.8, 0.1],
+      [[-11.6 * m, 4.3, -27], 0.92, [0.25 * m, 0.55, 0.8], 1.2, 0.07, 1.3, 0.55, 0.1],
       [[-9.2 * m, 5.5, -28.5], 0.62, [0.6, 0.35, 0.72], 4.4, 0.28, 0.2, 0.5, 0.85],
       /* the island we drift past: a great edge-on disc with its dust lane */
       [[6.6 * m, -1.25, -15.5], 3.5, [-0.2 * m, 0.975, 0.105], 0.4, 0.27, 2.9, 0.78, 0.5],
@@ -629,6 +742,9 @@ export class Between extends GalaxyScene {
     f.target.bind(f.iw, f.ih);
     this.main.use({ ...f.uniforms, ...this.uniforms() });
     drawFullscreen(this.e.gl);
+  }
+
+  late(f) {
     /* grain for the nearest island */
     const g = this.list[5];
     const x = normalize(cross(g.axis, [0.31, 0.2, 0.93]));

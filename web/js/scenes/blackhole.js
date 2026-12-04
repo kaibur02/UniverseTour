@@ -102,7 +102,7 @@ void main() {
       vec4 d = disc(q, v, travelled + dt * f);
       /* the third and later images are razor thin; let them whisper */
       if (d.a > 0.02) crossings++;
-      col += trans * d.rgb * (crossings > 2 ? 0.28 : 1.0);
+      col += trans * d.rgb * (crossings > 2 ? 0.17 : 1.0);
       if (d.a > 0.5 && depth >= FAR) depth = travelled + dt * f;
       trans *= 1.0 - d.a;
     }

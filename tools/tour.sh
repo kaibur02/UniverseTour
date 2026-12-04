@@ -21,6 +21,12 @@ fi
 [[ $1 == 4k ]] && url="$url?res=3840x2160"
 data="${XDG_DATA_HOME:-$HOME/.local/share}/universe-tour"
 mkdir -p "$data/chrome"
-google-chrome-stable --user-data-dir="$data/chrome" --no-first-run --no-default-browser-check \
+browser=${TOUR_BROWSER:-$(command -v google-chrome-stable google-chrome chromium chromium-browser | head -n 1)}
+if [[ -z $browser ]]; then
+  echo "No Chrome or Chromium found. Open $url in any WebGL2 browser instead."
+  [[ -n $server ]] && wait "$server"
+  exit 1
+fi
+"$browser" --user-data-dir="$data/chrome" --no-first-run --no-default-browser-check \
   --autoplay-policy=no-user-gesture-required --ozone-platform-hint=auto \
   --start-fullscreen --app="$url" 2>"$data/chrome.log"
