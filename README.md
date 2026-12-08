@@ -2,6 +2,8 @@
 
 An endless, art-directed tour of the universe, rendered live in the browser.
 
+**Start with the original experiment:** [Sonnet 5.5 High one-shot build, short demos, and pamphlet](docs/one-shot/README.md).
+
 **This is Version 3, which changes the rules of the experiment.** The first two
 versions were built under a strict constraint: everything visible generated in
 code, with no image textures, video or model files. Version 3 deliberately drops
