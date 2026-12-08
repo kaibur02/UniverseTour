@@ -2,7 +2,23 @@
 
 An endless, art-directed tour of the universe, rendered live in the browser.
 
-**Start with the original experiment:** [Sonnet 5.5 High one-shot build, short demos, and pamphlet](docs/one-shot/README.md).
+![Dawn behind the rings: a dark planet silhouettes against its sun as the camera drifts past its rings](docs/one-shot/dawn.gif)
+
+*Dawn behind the rings · a live capture from Version 1.*
+
+## A look at the original tour
+
+The first build was a **Claude Sonnet 5.5 High one-shot limit test**: twelve places, one brief, no pre-made visuals or recorded soundtrack. These GIFs and screenshots are from the original code-only version.
+
+![The Maw: the camera approaches a black hole that bends the light from its glowing disc](docs/one-shot/maw.gif)
+
+| The nursery | Two suns |
+| --- | --- |
+| ![Gold-lit dust towers in a blue nebula](docs/one-shot/nursery.jpg) | ![A rocky canyon at sunrise on a world with two suns](docs/one-shot/two-suns.jpg) |
+
+[Read about the experiment and run V1](docs/one-shot/README.md) · [Open the original pamphlet](https://github.com/kaibur02/UniverseTour/blob/Version1_OneShot/pamphlet/universe-tour-pamphlet.png)
+
+## About the current version
 
 **This is Version 3, which changes the rules of the experiment.** The first two
 versions were built under a strict constraint: everything visible generated in
