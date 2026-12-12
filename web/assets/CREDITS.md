@@ -5,7 +5,7 @@ Version 3 puts the following public NASA and ESA data inside the scenes. The
 files here are processed copies, rebuilt from the originals by
 `tools/prepare-assets.py`.
 
-This project is private and non-commercial. One source (the Juno mosaic
+This project is non-commercial. One source (the Juno mosaic
 PIA21972) is licensed for non-commercial use with share-alike, so it would have to
 be replaced before any commercial use.
 

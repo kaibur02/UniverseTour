@@ -6,6 +6,44 @@ An endless, art-directed tour of the universe, rendered live in the browser.
 
 *Dawn behind the rings · a live capture from Version 1.*
 
+![License: MIT (code)](https://img.shields.io/badge/license-MIT%20(code)-green)
+![Raw WebGL2](https://img.shields.io/badge/WebGL2-no%20libraries-990000)
+![No build step](https://img.shields.io/badge/build%20step-none-lightgrey)
+![Data: NASA / ESA](https://img.shields.io/badge/data-NASA%20%2F%20ESA-0b3d91)
+
+## Version 3, rendered live
+
+![The maw: the camera drifts toward a black hole as light from its disc bends over and under it](docs/v3/maw.gif)
+
+| First light | The frozen moon |
+| --- | --- |
+| ![Orbital sunrise over Earth, city lights under cloud and a thin blue atmosphere](docs/v3/sunrise.jpg) | ![Enceladus with geysers at its pole, Saturn's rings behind](docs/v3/frozen.jpg) |
+| **Two suns** | **The pale giant** |
+| ![A canyon world at sunrise with two suns and a ringed planet in the sky](docs/v3/suns.jpg) | ![A ringed giant lit from the side against black space](docs/v3/pale.jpg) |
+| **The nursery** | **Insignificance** |
+| ![Webb's Cosmic Cliffs given depth, with drifting gas and stars](docs/v3/nursery.jpg) | ![The Whirlpool galaxy seen whole](docs/v3/insignificance.jpg) |
+
+<sub>Real frames from the current version, captured with `tools/shoot.mjs` (stills) and `tools/record.mjs` (the
+black hole, 24 fps). The nursery and Insignificance are built from Webb's Cosmic Cliffs and Hubble's Whirlpool
+photographs; see [the credits](web/assets/CREDITS.md). The light, atmosphere, motion, black hole, canyon and score
+are generated.</sub>
+
+## Why it matters
+
+Most of us will never see Saturn's rings backlit or the light bending around a black hole, but a browser tab can
+come surprisingly close. Universe Tour is a slow, wordless ten minutes of awe that runs in Chrome on a reasonably strong graphics card
+with nothing to install, and it uses real mission data, so what you see is grounded in what Cassini, Juno, Webb
+and Hubble actually saw. It is also an honest record of a question many people are asking: how far can an AI
+coding model get on a creative, visual brief, and where does it still fall short?
+
+## Why open source
+
+Real-time rendering techniques are usually hidden inside engines. Here they are in plain JavaScript and GLSL with
+no libraries: a black hole integrated through the Schwarzschild metric, ray-traced rings, ray-marched clouds and
+terrain, a generative score. Every version is tagged, and the critics' scores are published alongside the code, so
+anyone can see what changed and judge for themselves. And the NASA and ESA data it is built on is public; the
+tour should be too.
+
 ## A look at the original tour
 
 The first build was a **Claude Sonnet 5.5 High one-shot limit test**: twelve places, one brief, no pre-made visuals or recorded soundtrack. These GIFs and screenshots are from the original code-only version.
@@ -242,3 +280,23 @@ What the critics agree still looks weakest:
 Closing most of these gaps would need different techniques (true volumetric
 clouds and plasma, scanned terrain, mutual shadowing among ring bodies) rather
 than more tuning.
+
+## What's next
+
+The next version goes after the weakest shots with those new techniques:
+
+- **True volumetric clouds and plasma** for the storm deep and the furnace, so clouds have height and the star's
+  stream reads as gas rather than an illustration.
+- **Scanned terrain** for the canyon world in Two suns.
+- **Mutual shadowing among ring bodies** for Among the ice and the dawn shot.
+- **Another scored review round** against the same rubric, with the results published here as before.
+
+Universe Tour is actively maintained and will keep improving with each tagged version. Issues and ideas are
+welcome.
+
+## License
+
+The code and the generated score are [MIT](LICENSE). The processed NASA and ESA data in `web/assets/` and the
+reference photographs in `refs/` keep their own credits and licences, listed in
+[web/assets/CREDITS.md](web/assets/CREDITS.md) and [refs/SOURCES.md](refs/SOURCES.md). One Juno image
+(PIA21972) is licensed for non-commercial use with share-alike.
